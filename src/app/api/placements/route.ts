@@ -1,11 +1,8 @@
 import { NextResponse } from "next/server";
-import { currentUser } from "@/lib/auth";
-import { query } from "@/lib/db";
+import { OWNER_ID, query } from "@/lib/db";
 import { COMPONENT_MAP } from "@/lib/catalog";
 
 export async function POST(req: Request) {
-  const user = await currentUser();
-  if (!user) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
   const body = await req.json().catch(() => null);
   const type = body?.type;
   if (typeof type !== "string") {
@@ -31,7 +28,7 @@ export async function POST(req: Request) {
   const rows = await query<{ id: number }>(
     `INSERT INTO placements (user_id, type, x, y, rot, group_id, w, d)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-    [user.id, type, x, y, rot, groupId, w, d],
+    [OWNER_ID, type, x, y, rot, groupId, w, d],
   );
   return NextResponse.json({ id: rows[0].id });
 }

@@ -1,24 +1,21 @@
 import { NextResponse } from "next/server";
-import { currentUser } from "@/lib/auth";
-import { query } from "@/lib/db";
+import { OWNER_ID, query } from "@/lib/db";
 import type { LayoutData } from "@/lib/catalog";
 
-// GET the signed-in user's full layout. Every query is scoped to the
-// session user — there is no way to read another account's layout.
+// GET the single shared layout. The Garage Planner has no accounts
+// (Jonathan's order, 2026-12-06): every placement and setting lives
+// under the one fixed owner key.
 // (Cloned from the Yard Planner's layout route, minus the yard's
 // terrain and wire queries.)
 export async function GET() {
-  const user = await currentUser();
-  if (!user) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
-
   const [placements, settingsRows] = await Promise.all([
     query<{ id: number; type: string; x: number; y: number; rot: number; group_id: string | null; w: number | null; d: number | null }>(
       "SELECT id, type, x, y, rot, group_id, w, d FROM placements WHERE user_id = $1 ORDER BY id",
-      [user.id],
+      [OWNER_ID],
     ),
     query<{ key: string; value: string }>(
       "SELECT key, value FROM settings WHERE user_id = $1",
-      [user.id],
+      [OWNER_ID],
     ),
   ]);
 

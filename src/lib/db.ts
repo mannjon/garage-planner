@@ -26,35 +26,15 @@ export function getPool(): Pool {
   return pool;
 }
 
+// The Garage Planner has no login and no accounts (Jonathan's order,
+// 2026-12-06): there is exactly ONE layout, stored under this fixed
+// owner key. No code reads or writes any users/sessions/login table.
+export const OWNER_ID = 0;
+
 const SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS users (
-  id          SERIAL PRIMARY KEY,
-  email       TEXT NOT NULL UNIQUE,
-  pin_hash    TEXT NOT NULL,
-  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE TABLE IF NOT EXISTS sessions (
-  id          SERIAL PRIMARY KEY,
-  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  token_hash  TEXT NOT NULL UNIQUE,
-  expires_at  TIMESTAMPTZ NOT NULL,
-  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id);
-
-CREATE TABLE IF NOT EXISTS login_attempts (
-  id           SERIAL PRIMARY KEY,
-  email        TEXT NOT NULL,
-  attempted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  success      BOOLEAN NOT NULL
-);
-CREATE INDEX IF NOT EXISTS login_attempts_email_idx
-  ON login_attempts(email, attempted_at);
-
 CREATE TABLE IF NOT EXISTS placements (
   id        SERIAL PRIMARY KEY,
-  user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id   INTEGER NOT NULL DEFAULT 0,
   type      TEXT NOT NULL,
   x         DOUBLE PRECISION NOT NULL,
   y         DOUBLE PRECISION NOT NULL,
@@ -71,11 +51,27 @@ ALTER TABLE placements ADD COLUMN IF NOT EXISTS w DOUBLE PRECISION;
 ALTER TABLE placements ADD COLUMN IF NOT EXISTS d DOUBLE PRECISION;
 
 CREATE TABLE IF NOT EXISTS settings (
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL DEFAULT 0,
   key     TEXT NOT NULL,
   value   TEXT NOT NULL,
   PRIMARY KEY (user_id, key)
 );
+
+-- No-login consolidation (2026-12-06): the first hosted build scoped
+-- layouts per account, so on databases created by it the placements
+-- and settings tables carry a foreign key to a users table and rows
+-- sit under account ids. Detach both tables from users and fold every
+-- legacy account's rows into the single shared layout (user_id = 0).
+-- Idempotent: each statement is a no-op once applied, and on a fresh
+-- database (new schema above) there is nothing to detach or fold.
+ALTER TABLE placements DROP CONSTRAINT IF EXISTS placements_user_id_fkey;
+ALTER TABLE settings DROP CONSTRAINT IF EXISTS settings_user_id_fkey;
+UPDATE placements SET user_id = 0 WHERE user_id <> 0;
+DELETE FROM settings s
+ WHERE s.user_id <> 0
+   AND EXISTS (SELECT 1 FROM settings o
+                WHERE o.user_id = 0 AND o.key = s.key);
+UPDATE settings SET user_id = 0 WHERE user_id <> 0;
 `;
 
 /** Ensures the schema exists exactly once per process. */

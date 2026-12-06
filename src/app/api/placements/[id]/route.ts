@@ -1,15 +1,12 @@
 import { NextResponse } from "next/server";
-import { currentUser } from "@/lib/auth";
-import { query } from "@/lib/db";
+import { OWNER_ID, query } from "@/lib/db";
 
-// PATCH/DELETE one placement. The WHERE clause always includes user_id, so
-// a placement belonging to another account simply does not exist here.
+// PATCH/DELETE one placement in the single shared layout (no
+// accounts — every row lives under the fixed owner key).
 export async function PATCH(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const user = await currentUser();
-  if (!user) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
   const id = parseInt((await params).id, 10);
   if (!Number.isFinite(id)) {
     return NextResponse.json({ error: "Bad id" }, { status: 400 });
@@ -40,7 +37,7 @@ export async function PATCH(
   if (sets.length === 0) {
     return NextResponse.json({ error: "Nothing to update" }, { status: 400 });
   }
-  values.push(id, user.id);
+  values.push(id, OWNER_ID);
   await query(
     `UPDATE placements SET ${sets.join(", ")}
       WHERE id = $${values.length - 1} AND user_id = $${values.length}`,
@@ -53,15 +50,13 @@ export async function DELETE(
   _req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const user = await currentUser();
-  if (!user) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
   const id = parseInt((await params).id, 10);
   if (!Number.isFinite(id)) {
     return NextResponse.json({ error: "Bad id" }, { status: 400 });
   }
   await query("DELETE FROM placements WHERE id = $1 AND user_id = $2", [
     id,
-    user.id,
+    OWNER_ID,
   ]);
   return NextResponse.json({ ok: true });
 }

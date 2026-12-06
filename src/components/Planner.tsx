@@ -29,8 +29,8 @@ import { EPOXY_TEXTURE_URI } from "../lib/epoxy";
 // follows the cloned app's pattern — load /api/layout once,
 // placements POST/PATCH/DELETE (creates carry a temporary negative
 // id that is swapped for the server id when the POST returns).
-// Per-user layouts are entirely the API's business — every request
-// is scoped to the signed-in account by the session cookie.
+// There is one shared layout (no accounts, no sign-in): the API
+// serves the single owner layout to everyone who opens the app.
 // ---------------------------------------------------------------------------
 
 /** A placement in the planner's own terms (the cloned app's shape). */
@@ -378,7 +378,7 @@ interface PointerSession {
   deselectPending: boolean;
 }
 
-export default function Planner({ email }: { email: string }) {
+export default function Planner() {
   // Data: the REST state above. `state` mirrors the server's layout
   // plus optimistic edits; mutations patch it locally and reconcile
   // against the API in the background (the cloned app's pattern).
@@ -1331,16 +1331,15 @@ export default function Planner({ email }: { email: string }) {
 
   return (
     <div className="fixed inset-0 flex flex-col overflow-hidden bg-[#171208] text-neutral-100">
-      {/* Header — the cloned app's shell: account email + Log out on
-          the sides, the view switch in the middle. No Dirt/Photo
-          (yard content), no full-screen button (banned). */}
+      {/* Header — the cloned app's shell: the view switch in the
+          middle, empty sides (no account UI — the app has no login).
+          No Dirt/Photo (yard content), no full-screen button
+          (banned). */}
       <header
         className="relative z-30 flex items-center gap-2 px-2"
         style={{ height: HEADER_H, background: "#000000", flex: "0 0 auto" }}
       >
-        <div className="min-w-0 flex-1 truncate text-[11px] text-neutral-400">
-          {email}
-        </div>
+        <div className="min-w-0 flex-1" />
         <div
           role="tablist"
           aria-label="View"
@@ -1366,16 +1365,7 @@ export default function Planner({ email }: { email: string }) {
             </button>
           ))}
         </div>
-        <div className="flex flex-1 items-center justify-end">
-          <form action="/api/auth/logout" method="post">
-            <button
-              type="submit"
-              className="text-[11px] text-neutral-300 underline"
-            >
-              Log out
-            </button>
-          </form>
-        </div>
+        <div className="flex flex-1 items-center justify-end" />
       </header>
 
       {viewMode === "3d" ? (

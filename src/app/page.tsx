@@ -1,11 +1,10 @@
-import { redirect } from "next/navigation";
-import { currentUser } from "@/lib/auth";
 import Planner from "@/components/Planner";
 
 export const dynamic = "force-dynamic";
 
-export default async function Home() {
-  const user = await currentUser();
-  if (!user) redirect("/login");
-  return <Planner email={user.email} />;
+// No sign-in: the Garage Planner has no login and no accounts
+// (Jonathan's order, 2026-12-06) — the root opens straight into
+// the planner.
+export default function Home() {
+  return <Planner />;
 }
