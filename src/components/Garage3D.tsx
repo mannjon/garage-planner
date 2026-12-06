@@ -183,7 +183,7 @@ function buildRoom(scene: THREE.Scene) {
 
   // Entry door on the house wall at the back corner.
   const [, entryZ] = toThree(0, WORLD_H - 1.5);
-  scene.add(box(0.12, 6.8, 3, mat(0xf7f4ec), -W / 2 + 0.04, 3.4, entryZ));
+  scene.add(box(0.12, 6.8, 3, mat(0xefe9dd), -W / 2 + 0.04, 3.4, entryZ));
 
   // House-wall fixtures, garage-door end → back: platform + water
   // heater, fridge, sink, freezer (+ panels), shoe rack.
@@ -259,17 +259,30 @@ function buildRoom(scene: THREE.Scene) {
   }
 }
 
-export function Garage3D({ placements }: { placements: PlacedLike[] }) {
+export function Garage3D({
+  placements,
+  resetNonce,
+}: {
+  placements: PlacedLike[];
+  /** Bumped by the header's Reset view button while the 3D view is
+      up: restores the orbit to its initial framing. */
+  resetNonce?: number;
+}) {
   const mountRef = useRef<HTMLDivElement>(null);
   const propsRef = useRef({ placements });
   propsRef.current = { placements };
   const stateRef = useRef<{
     rebuild: (p: PlacedLike[]) => void;
+    resetCamera?: () => void;
   } | null>(null);
 
   useEffect(() => {
     stateRef.current?.rebuild(placements);
   }, [placements]);
+
+  useEffect(() => {
+    if (resetNonce) stateRef.current?.resetCamera?.();
+  }, [resetNonce]);
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -286,7 +299,7 @@ export function Garage3D({ placements }: { placements: PlacedLike[] }) {
     renderer.domElement.style.display = "block";
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x141210);
+    scene.background = new THREE.Color(0x2e2e2e);
 
     const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 300);
     // Orbit state (the cloned app's): a target plus spherical
@@ -310,7 +323,10 @@ export function Garage3D({ placements }: { placements: PlacedLike[] }) {
     };
 
     // Lighting: a fixed indoor rig (the yard's sun is yard content).
-    scene.add(new THREE.HemisphereLight(0xfff6e0, 0x4a4234, 0.9));
+    // Neutral white hemisphere at a bright indoor level — no blue
+    // or brown tint casts — so the #EFE9DD walls read as the warm
+    // off-white they are; the key light stays warm-neutral.
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x8f8f8f, 1.4));
     const key = new THREE.DirectionalLight(0xfff2d8, 1.6);
     key.position.set(14, 20, 10);
     key.castShadow = true;
@@ -320,9 +336,6 @@ export function Garage3D({ placements }: { placements: PlacedLike[] }) {
     key.shadow.camera.top = 22;
     key.shadow.camera.bottom = -22;
     scene.add(key);
-    const fill = new THREE.DirectionalLight(0xdfe8ff, 0.35);
-    fill.position.set(-12, 10, -14);
-    scene.add(fill);
 
     // Floor: the epoxy texture stretched once over the whole room.
     const floorTex = new THREE.TextureLoader().load(EPOXY_TEXTURE_URI);
@@ -428,6 +441,20 @@ export function Garage3D({ placements }: { placements: PlacedLike[] }) {
       orbit.ty = 0;
     };
 
+    // Header Reset view in 3D: restore the orbit's initial framing
+    // (the same values the orbit starts with on mount).
+    const resetCamera = () => {
+      orbit.tx = 0;
+      orbit.ty = 0;
+      orbit.tz = 0;
+      orbit.azim = 0;
+      orbit.polar = 0.95;
+      orbit.dist = 27;
+      clampOrbit();
+      dirty = true;
+    };
+    if (stateRef.current) stateRef.current.resetCamera = resetCamera;
+
     const onDown = (e: PointerEvent) => {
       el.setPointerCapture?.(e.pointerId);
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -480,8 +507,26 @@ export function Garage3D({ placements }: { placements: PlacedLike[] }) {
         let dAngle = angle - two.angle;
         if (dAngle > Math.PI) dAngle -= 2 * Math.PI;
         if (dAngle < -Math.PI) dAngle += 2 * Math.PI;
-        if (two.dist > 0 && dist > 0) orbit.dist *= two.dist / dist;
-        orbit.azim -= dAngle;
+        // Pinch zooms.
+        if (two.dist > 0 && dist > 0) {
+          // Zoom gain (the yard's): ratio squared, same as the
+          // Top view — 1:1 pinch travel was far too slow.
+          orbit.dist *= Math.pow(two.dist / dist, 2);
+        }
+        // Twist spins the azimuth — the ONLY azimuth write in the
+        // 3D view. CONVENTION (same grab-the-world law as the Top
+        // view's twist and the ground-grab pan, DO NOT FLIP): the
+        // world follows the fingers. A clockwise finger twist
+        // (dAngle > 0 in screen atan2, y-down) must turn the ground
+        // clockwise on screen — a landmark above the screen center
+        // moves rightward. Projecting a ground landmark through
+        // placeCamera: its screen offset from the target is
+        // proportional to (sin azim, sin polar · cos azim), so
+        // INCREASING azim moves an above-center landmark rightward
+        // — clockwise. Hence azim += dAngle. (The previous build
+        // had azim -= dAngle, which turned the world against the
+        // fingers.)
+        orbit.azim += dAngle;
         orbit.polar -= (midY - two.midY) * 0.005;
         two = { dist, angle, midY };
         clampOrbit();

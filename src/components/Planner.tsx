@@ -409,9 +409,15 @@ export default function Planner() {
   const [live, setLive] = useState<Map<number, Transform>>(new Map());
   const [gesturing, setGesturing] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  /** Which drawer sections are open — the yard's rule: everything
-      starts closed, one open at a time. */
-  const [openCategory, setOpenCategory] = useState<string | null>(null);
+  /** Which drawer section is open — the garage has a single
+      "Components" section and it starts OPEN, so the tiles are
+      visible as soon as the drawer opens. */
+  const [openCategory, setOpenCategory] = useState<string | null>(
+    "Components",
+  );
+  /** Bumped by the header's Reset view button while the 3D view is
+      up: Garage3D watches it and restores its camera framing. */
+  const [camResetNonce, setCamResetNonce] = useState(0);
   /** Grid toggle (Jonathan's garage spec): 1' lines toggle; the
       thinner half-foot lines appear only when zoomed in. */
   const [gridOn, setGridOn] = useState(true);
@@ -1332,9 +1338,11 @@ export default function Planner() {
   return (
     <div className="fixed inset-0 flex flex-col overflow-hidden bg-[#171208] text-neutral-100">
       {/* Header — the cloned app's shell: the view switch in the
-          middle, empty sides (no account UI — the app has no login).
-          No Dirt/Photo (yard content), no full-screen button
-          (banned). */}
+          middle, the view controls (Reset view, Grid, Remove) at
+          the right end of the same row, present in both views.
+          No account UI (the app has no login), no Dirt/Photo (yard
+          content), no full-screen button (banned), no rotate
+          buttons, no zoom buttons, no outlets toggle. */}
       <header
         className="relative z-30 flex items-center gap-2 px-2"
         style={{ height: HEADER_H, background: "#000000", flex: "0 0 auto" }}
@@ -1365,11 +1373,72 @@ export default function Planner() {
             </button>
           ))}
         </div>
-        <div className="flex flex-1 items-center justify-end" />
+        <div className="flex flex-1 items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (viewMode === "3d") setCamResetNonce((n) => n + 1);
+              else resetView();
+            }}
+            aria-label="Reset view"
+            title="Reset view"
+            className="flex items-center justify-center"
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 8,
+              background: "rgba(20,16,8,0.72)",
+              color: "#f2ecd9",
+            }}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <path d="M4 9V4h5M20 15v5h-5M4 4l6 6M20 20l-6-6" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            onClick={() => setGridOn((g) => !g)}
+            aria-label="Toggle grid"
+            aria-pressed={gridOn}
+            title="Grid"
+            className="flex items-center justify-center"
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 8,
+              background: "rgba(20,16,8,0.72)",
+              color: gridOn ? "#ffd98a" : "#8f887a",
+            }}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+              <path d="M3 9h18M3 15h18M9 3v18M15 3v18M3 3h18v18H3z" />
+            </svg>
+          </button>
+          {selectedId != null && (
+            <button
+              type="button"
+              onClick={removeSelected}
+              aria-label="Remove selected piece"
+              title="Remove piece"
+              className="flex items-center justify-center"
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 8,
+                background: "rgba(90,20,16,0.8)",
+                color: "#ffd9d0",
+              }}
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />
+              </svg>
+            </button>
+          )}
+        </div>
       </header>
 
       {viewMode === "3d" ? (
-        <Garage3D placements={placements} />
+        <Garage3D placements={placements} resetNonce={camResetNonce} />
       ) : (
         <div className="relative min-h-0 flex-1">
           <div
@@ -1528,70 +1597,6 @@ export default function Planner() {
                 </g>
               </svg>
             ) : null}
-          </div>
-
-          {/* Right-side controls — the cloned app's column, with the
-              garage's grid toggle added (his spec) and Remove when a
-              piece is focused. No rotate buttons, no zoom buttons,
-              no outlets toggle, no full-screen button. */}
-          <div className="absolute right-2 top-2 z-20 flex flex-col gap-2">
-            <button
-              type="button"
-              onClick={resetView}
-              aria-label="Reset view"
-              title="Reset view"
-              className="flex items-center justify-center"
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 8,
-                background: "rgba(20,16,8,0.72)",
-                color: "#f2ecd9",
-              }}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                <path d="M4 9V4h5M20 15v5h-5M4 4l6 6M20 20l-6-6" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              onClick={() => setGridOn((g) => !g)}
-              aria-label="Toggle grid"
-              aria-pressed={gridOn}
-              title="Grid"
-              className="flex items-center justify-center"
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 8,
-                background: "rgba(20,16,8,0.72)",
-                color: gridOn ? "#ffd98a" : "#8f887a",
-              }}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <path d="M3 9h18M3 15h18M9 3v18M15 3v18M3 3h18v18H3z" />
-              </svg>
-            </button>
-            {selectedId != null && (
-              <button
-                type="button"
-                onClick={removeSelected}
-                aria-label="Remove selected piece"
-                title="Remove piece"
-                className="flex items-center justify-center"
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 8,
-                  background: "rgba(90,20,16,0.8)",
-                  color: "#ffd9d0",
-                }}
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                  <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />
-                </svg>
-              </button>
-            )}
           </div>
         </div>
       )}
