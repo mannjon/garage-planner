@@ -198,6 +198,33 @@ function snapHalf(n: number): number {
   return Math.round(n * 2) / 2;
 }
 
+/** Wall-flush settle (Jonathan's order, 2026-12-07): after the
+    half-foot center snap, if a piece's rotated footprint edge sits
+    within half a foot of a wall — a small gap OR a small overlap —
+    pull the center so the edge lands exactly flush with that wall.
+    Applied at every settle point so placement, drag, and copy all
+    settle identically. */
+function flushToWalls(
+  cx: number,
+  cy: number,
+  w: number,
+  d: number,
+  rotDeg: number,
+): [number, number] {
+  const rad = (rotDeg * Math.PI) / 180;
+  const c = Math.abs(Math.cos(rad));
+  const s = Math.abs(Math.sin(rad));
+  const hx = (w * c + d * s) / 2;
+  const hy = (w * s + d * c) / 2;
+  let x = cx;
+  let y = cy;
+  if (Math.abs(cx - hx) <= 0.5) x = hx;
+  else if (Math.abs(WORLD_W - (cx + hx)) <= 0.5) x = WORLD_W - hx;
+  if (Math.abs(cy - hy) <= 0.5) y = hy;
+  else if (Math.abs(WORLD_H - (cy + hy)) <= 0.5) y = WORLD_H - hy;
+  return [x, y];
+}
+
 /** Normalize a rotation to [0, 360). */
 function normRot(deg: number): number {
   return ((deg % 360) + 360) % 360;
@@ -222,7 +249,6 @@ function gridPath(step: number): string {
   return d;
 }
 
-const ROOM_POINTS = `0,0 ${WORLD_W},0 ${WORLD_W},${WORLD_H} 0,${WORLD_H}`;
 const GRID_MINOR = gridPath(1);
 const GRID_HALF = gridPath(0.5);
 
@@ -731,10 +757,18 @@ export default function Planner() {
   const placeAt = useCallback(
     (type: string, wx: number, wy: number, rot: number): number | null => {
       if (!inRoom(wx, wy)) return null;
+      const def = defOf(type);
+      const [fx, fy] = flushToWalls(
+        snapHalf(wx),
+        snapHalf(wy),
+        def.w,
+        def.d,
+        rot,
+      );
       const id = addMutation({
         plantType: type,
-        x: snapHalf(wx),
-        y: snapHalf(wy),
+        x: fx,
+        y: fy,
         rot,
         groupId: null,
         w: null,
@@ -742,7 +776,7 @@ export default function Planner() {
       });
       return id;
     },
-    [addMutation],
+    [addMutation, defOf],
   );
 
   // ---- the pointer-session machine (the cloned app's) -----------
@@ -1035,12 +1069,25 @@ export default function Planner() {
       }
       if (g.kind === "plant" && !g.copying) {
         // Settle the drag: snap the dragged member to the half foot
-        // and save.
+        // (then flush to a wall when an edge lands near one) and save.
         const lead = g.members[0]!;
         const cur = live.get(lead.id);
         if (cur && g.moved) {
-          const nx = snapHalf(cur.x);
-          const ny = snapHalf(cur.y);
+          let nx = snapHalf(cur.x);
+          let ny = snapHalf(cur.y);
+          const row = dataRef.current.placements.find(
+            (q) => q.id === lead.id,
+          );
+          if (row) {
+            const def = defOf(row.plantType);
+            [nx, ny] = flushToWalls(
+              nx,
+              ny,
+              row.w ?? def.w,
+              row.d ?? def.d,
+              cur.rot,
+            );
+          }
           moveMutation(lead.id, nx, ny, cur.rot);
         }
       }
@@ -1060,12 +1107,15 @@ export default function Planner() {
             (snapHalf(cur.x) !== copyRow.x ||
               snapHalf(cur.y) !== copyRow.y);
           if (draggedAway && cur) {
-            moveMutation(
-              copyRow.id,
+            const def = defOf(copyRow.plantType);
+            const [nx, ny] = flushToWalls(
               snapHalf(cur.x),
               snapHalf(cur.y),
+              copyRow.w ?? def.w,
+              copyRow.d ?? def.d,
               cur.rot,
             );
+            moveMutation(copyRow.id, nx, ny, cur.rot);
           } else {
             removeMutation(copyRow.id);
           }
@@ -1078,7 +1128,7 @@ export default function Planner() {
         setSelectedId(null);
       }
     },
-    [live, moveMutation, removeMutation, resolveCopyRow],
+    [live, moveMutation, removeMutation, resolveCopyRow, defOf],
   );
 
   /** A cancelled gesture (pointercancel, a pointer leaving mid-drag,
@@ -1842,13 +1892,6 @@ export default function Planner() {
                         </g>
                       );
                     })}
-                    {/* Wall outline on top of everything. */}
-                    <polygon
-                      points={ROOM_POINTS}
-                      fill="none"
-                      stroke="#3a362c"
-                      strokeWidth={0.22}
-                    />
                   </g>
                 </g>
               </svg>
