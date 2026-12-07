@@ -333,18 +333,48 @@ type OneGesture =
       startX: number;
       startY: number;
       moved: boolean;
+      /** Set once a press-and-hold fires (the yard's 350 ms pattern):
+          the gesture is claimed by the hold and becomes a COPY drag
+          — the next movement drags out a copy of the piece while the
+          original stays exactly where it was. */
+      held: boolean;
+      /** The copy spawned by a held drag (placeAt's returned id), or
+          null until the first post-hold movement spawns it. */
+      copyId: number | null;
+      /** Placement ids that existed when the copy spawned. addMutation
+          swaps the copy's optimistic temp id for the server id when
+          its POST lands — possibly mid-drag — so the copy's current
+          row is re-resolved as the one new row not in this set. */
+      knownIds: Set<number> | null;
     }
   | {
       kind: "press";
       id: number;
       plantId: number;
       /** A press on an UNFOCUSED component: resolves into a TAP that
-          focuses it, or a PAN once the finger travels. */
+          focuses it, or a PAN once the finger travels — or, if a
+          press-and-hold fires first, a COPY drag of the piece. */
       startX: number;
       startY: number;
       lastX: number;
       lastY: number;
       moved: boolean;
+      /** Set once a press-and-hold fires: the gesture is claimed by
+          the hold — it can no longer resolve as a tap-to-focus or a
+          pan; movement from here drags out a copy of the piece. */
+      held: boolean;
+      /** The copy spawned by a held drag (placeAt's returned id), or
+          null until the first post-hold movement spawns it. */
+      copyId: number | null;
+      /** Placement ids that existed when the copy spawned (see the
+          plant variant: the copy's row is re-resolved against this
+          set when its temp id is swapped for the server id). */
+      knownIds: Set<number> | null;
+      /** Grab offsets for the copy drag, computed as a plant drag on
+          this piece computes them (pointer world position minus the
+          piece's position) at the moment the copy spawns. */
+      grabDX: number;
+      grabDY: number;
     };
 
 interface TwoGesture {
@@ -714,6 +744,124 @@ export default function Planner() {
     deselectPending: false,
   });
 
+  // ---- press-and-hold → copy drag (the yard's hold pattern) ------
+  // A press on a placed piece (a "press" on an unfocused piece, or a
+  // "plant" drag press on the focused one) arms a 350 ms timer —
+  // the yard's hold duration and pattern. If the timer fires while
+  // that exact gesture is still the active one-pointer gesture and
+  // has not travelled past the 6 px threshold, the gesture is
+  // claimed by the hold: it becomes a copy drag. Movement from then
+  // on drags out a COPY of the piece (spawned by placeAt at the
+  // piece's exact position); the original is never transformed or
+  // moved. The timer is cleared at the yard's clear points: real
+  // finger travel past the threshold, gesture finish, gesture
+  // abandon, and session teardown.
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearHoldTimer = useCallback(() => {
+    if (holdTimerRef.current != null) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  }, []);
+
+  const armHoldTimer = useCallback(
+    (g: OneGesture) => {
+      clearHoldTimer();
+      holdTimerRef.current = setTimeout(() => {
+        holdTimerRef.current = null;
+        if (session.current.one === g && !g.moved) {
+          if (g.kind !== "plant" && g.kind !== "press") return;
+          g.held = true;
+          if (g.kind === "plant") {
+            // The press became a hold, not a drag: settle the
+            // ORIGINAL back onto its exact start position (a
+            // sub-threshold wiggle may have previewed it a hair
+            // off) — from here only the copy ever moves.
+            for (const m of g.members) {
+              const p = dataRef.current.placements.find(
+                (q) => q.id === m.id,
+              );
+              if (p) applyDomTransform(p, { x: m.x, y: m.y, rot: m.rot });
+            }
+            setLive(new Map());
+          }
+        }
+      }, 350);
+    },
+    [clearHoldTimer, applyDomTransform],
+  );
+
+  /** The copy's CURRENT row for a held gesture: placeAt returns
+      addMutation's optimistic temp id, which is swapped for the
+      server id when the POST lands — possibly mid-drag. Re-resolve
+      against the ids that existed when the copy spawned and adopt
+      the current id, so the drag keeps driving the same piece. */
+  const resolveCopyRow = useCallback(
+    (
+      g: Extract<OneGesture, { kind: "plant" | "press" }>,
+    ): PlacementRow | null => {
+      if (g.copyId == null) return null;
+      const rows = dataRef.current.placements;
+      let row = rows.find((q) => q.id === g.copyId) ?? null;
+      if (!row && g.knownIds) {
+        const known = g.knownIds;
+        const src = rows.find((q) => q.id === g.plantId);
+        row =
+          rows.find(
+            (q) =>
+              !known.has(q.id) && (!src || q.plantType === src.plantType),
+          ) ?? null;
+        if (row) g.copyId = row.id;
+      }
+      return row;
+    },
+    [],
+  );
+
+  /** One move of a held gesture's copy drag: on the first movement
+      after the hold fired, spawn the copy at the source piece's
+      exact position/rotation via placeAt; from then on drive the
+      COPY with the same per-frame path a plant drag uses
+      (applyDomTransform + the live map). The original is never
+      written. */
+  const driveCopyDrag = useCallback(
+    (
+      g: Extract<OneGesture, { kind: "plant" | "press" }>,
+      sx: number,
+      sy: number,
+    ) => {
+      const src = dataRef.current.placements.find(
+        (q) => q.id === g.plantId,
+      );
+      if (!src) return;
+      const [wx, wy] = screenToWorld(sx, sy);
+      if (g.copyId == null) {
+        g.knownIds = new Set(
+          dataRef.current.placements.map((q) => q.id),
+        );
+        const id = placeAt(src.plantType, src.x, src.y, src.rot);
+        if (id == null) return;
+        g.copyId = id;
+        if (g.kind === "press") {
+          // Grab offsets as a plant drag on the source computes
+          // them: pointer world position minus the piece's position.
+          g.grabDX = wx - src.x;
+          g.grabDY = wy - src.y;
+        }
+      }
+      const copy = resolveCopyRow(g);
+      if (!copy) return;
+      const t: Transform = {
+        x: wx - g.grabDX,
+        y: wy - g.grabDY,
+        rot: src.rot,
+      };
+      applyDomTransform(copy, t);
+      setLive(new Map([[copy.id, t]]));
+    },
+    [screenToWorld, placeAt, resolveCopyRow, applyDomTransform],
+  );
+
   /** The FOCUSED component as a rotation/drag source: present only
       when a component is focused. The twist target is the focus. */
   const focusedCompSource = useCallback((): {
@@ -745,7 +893,7 @@ export default function Planner() {
             (q) => q.id === plantId,
           )!;
           const t = live.get(p.id) ?? { x: p.x, y: p.y, rot: p.rot };
-          s.one = {
+          const g: OneGesture = {
             kind: "plant",
             id: pointerId,
             plantId,
@@ -755,9 +903,16 @@ export default function Planner() {
             startX: sx,
             startY: sy,
             moved: false,
+            held: false,
+            copyId: null,
+            knownIds: null,
           };
+          s.one = g;
+          // Press-and-hold (~350 ms, without moving) claims the
+          // gesture for a copy drag (the yard's hold pattern).
+          armHoldTimer(g);
         } else {
-          s.one = {
+          const g: OneGesture = {
             kind: "press",
             id: pointerId,
             plantId,
@@ -766,7 +921,16 @@ export default function Planner() {
             lastX: sx,
             lastY: sy,
             moved: false,
+            held: false,
+            copyId: null,
+            knownIds: null,
+            grabDX: 0,
+            grabDY: 0,
           };
+          s.one = g;
+          // Press-and-hold (~350 ms, without moving) claims the
+          // gesture for a copy drag (the yard's hold pattern).
+          armHoldTimer(g);
         }
       } else {
         s.one = {
@@ -782,7 +946,7 @@ export default function Planner() {
       }
       setGesturing(true);
     },
-    [screenToWorld, live],
+    [screenToWorld, live, armHoldTimer],
   );
 
   const beginTwoPointer = useCallback(() => {
@@ -834,16 +998,19 @@ export default function Planner() {
   const finishOnePointer = useCallback(
     (g: OneGesture) => {
       const s = session.current;
+      clearHoldTimer();
       if (g.kind === "press") {
         // A tap on an unfocused piece: focus it. A travel turned it
-        // into a pan (the click-off rule below applies instead).
-        if (!g.moved) {
+        // into a pan (the click-off rule below applies instead). A
+        // press the hold claimed NEVER resolves as a tap — not even
+        // when it is released without dragging.
+        if (!g.moved && !g.held) {
           s.deselectPending = false;
           setSelectedId(g.plantId);
           return;
         }
       }
-      if (g.kind === "plant") {
+      if (g.kind === "plant" && !g.held) {
         // Settle the drag: snap the dragged member to the half foot
         // and save.
         const lead = g.members[0]!;
@@ -854,6 +1021,23 @@ export default function Planner() {
           moveMutation(lead.id, nx, ny, cur.rot);
         }
       }
+      if ((g.kind === "plant" || g.kind === "press") && g.held) {
+        // Settle a copy drag exactly like a plant drag — snap the
+        // COPY to the half foot and save it — except the copy is
+        // never focused (placeAt's contract). A held gesture
+        // released without moving spawned no copy: no save, and no
+        // focus change.
+        const copyRow = resolveCopyRow(g);
+        const cur = copyRow ? live.get(copyRow.id) : undefined;
+        if (copyRow && cur) {
+          moveMutation(
+            copyRow.id,
+            snapHalf(cur.x),
+            snapHalf(cur.y),
+            cur.rot,
+          );
+        }
+      }
       // The click-off rule: a tap or drag that began on empty floor
       // ends whatever selection was up when it began.
       if (s.deselectPending) {
@@ -861,7 +1045,7 @@ export default function Planner() {
         setSelectedId(null);
       }
     },
-    [live, moveMutation],
+    [live, moveMutation, clearHoldTimer, resolveCopyRow],
   );
 
   /** A cancelled gesture (pointercancel, a pointer leaving mid-drag,
@@ -870,6 +1054,20 @@ export default function Planner() {
   const abandonOnePointer = useCallback(() => {
     const s = session.current;
     const g = s.one;
+    clearHoldTimer();
+    if (
+      g &&
+      (g.kind === "plant" || g.kind === "press") &&
+      g.copyId != null
+    ) {
+      // A copy drag interrupted (a second finger claimed the
+      // session, a cancel): the spawned copy is removed through
+      // the same delete path the Remove control uses. The original
+      // was never moved, so nothing about it changes.
+      const copyRow = resolveCopyRow(g);
+      if (copyRow) removeMutation(copyRow.id);
+      else if (g.copyId > 0) removeMutation(g.copyId);
+    }
     if (g?.kind === "plant") {
       for (const m of g.members) {
         const p = dataRef.current.placements.find((q) => q.id === m.id);
@@ -880,10 +1078,11 @@ export default function Planner() {
     s.deselectPending = false;
     setLive(new Map());
     if (s.pointers.size === 0) setGesturing(false);
-  }, [applyDomTransform]);
+  }, [applyDomTransform, clearHoldTimer, resolveCopyRow, removeMutation]);
 
   const teardownSession = useCallback(() => {
     const s = session.current;
+    clearHoldTimer();
     s.one = null;
     s.two = null;
     s.mode = "idle";
@@ -891,7 +1090,7 @@ export default function Planner() {
     clearDomTransforms();
     setLive(new Map());
     setGesturing(false);
-  }, [clearDomTransforms]);
+  }, [clearDomTransforms, clearHoldTimer]);
 
   /** Pointerdown somewhere inside the canvas. The pressed piece,
       if any, is resolved from the event itself, the yard's way —
@@ -1013,8 +1212,17 @@ export default function Planner() {
         tracked.y = sy;
       }
       const travel = Math.hypot(sx - g.startX, sy - g.startY);
-      if (travel > 6) g.moved = true;
-      if (g.kind === "pan" || (g.kind === "press" && g.moved)) {
+      if (!g.moved && travel > 6) {
+        g.moved = true;
+        // Real finger travel cancels a pending press-and-hold (the
+        // yard's clear point). A hold that already fired is not
+        // pending — the gesture belongs to the copy drag from here.
+        if (g.kind !== "pan" && !g.held) clearHoldTimer();
+      }
+      if (
+        g.kind === "pan" ||
+        (g.kind === "press" && g.moved && !g.held)
+      ) {
         const v = viewRef.current;
         const sizeNow = sizeRef.current;
         if (!v || !sizeNow) return;
@@ -1033,7 +1241,20 @@ export default function Planner() {
         }
         return;
       }
+      if (g.kind === "press") {
+        // An unheld press below the travel threshold does nothing
+        // yet (the tap call is made on release). A HELD press is a
+        // copy drag: movement drives the copy, never a pan.
+        if (g.held) driveCopyDrag(g, sx, sy);
+        return;
+      }
       if (g.kind === "plant") {
+        if (g.held) {
+          // A held drag press is a copy drag: the COPY follows the
+          // finger; the original stays exactly where it was.
+          driveCopyDrag(g, sx, sy);
+          return;
+        }
         const [wx, wy] = screenToWorld(sx, sy);
         const lead = g.members[0]!;
         const t: Transform = {
@@ -1046,7 +1267,7 @@ export default function Planner() {
         setLive(new Map([[lead.id, t]]));
       }
     },
-    [localPoint, screenToWorld, applyDomTransform],
+    [localPoint, screenToWorld, applyDomTransform, clearHoldTimer, driveCopyDrag],
   );
 
   const handleCanvasMove = useCallback(
