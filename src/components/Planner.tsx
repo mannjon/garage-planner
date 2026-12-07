@@ -893,12 +893,22 @@ export default function Planner() {
     setGesturing(false);
   }, [clearDomTransforms]);
 
-  /** Pointerdown somewhere inside the canvas. A placement group
-      passes its row id; empty floor passes null. */
+  /** Pointerdown somewhere inside the canvas. The pressed piece,
+      if any, is resolved from the event itself, the yard's way —
+      the closest [data-plant-id] ancestor of the target — so one
+      pointerdown runs exactly one gesture. Pointer capture is taken
+      on the container (the handler's currentTarget), as in the yard,
+      so move/up keep flowing to the container handlers. */
   const handleCanvasDown = useCallback(
-    (e: ReactPointerEvent, plantId: number | null) => {
+    (e: ReactPointerEvent) => {
       if (viewMode !== "top") return;
       const [sx, sy] = localPoint(e);
+      const plantEl = (e.target as Element | null)?.closest?.(
+        "[data-plant-id]",
+      );
+      const plantId = plantEl
+        ? Number(plantEl.getAttribute("data-plant-id"))
+        : null;
       const s = session.current;
       (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
       s.pointers.set(e.pointerId, { x: sx, y: sy });
@@ -1085,7 +1095,7 @@ export default function Planner() {
   // out"). Wired natively and non-passively — the cloned app's way.
   const canvasHandlers = useMemo(
     () => ({
-      onPointerDown: (e: ReactPointerEvent) => handleCanvasDown(e, null),
+      onPointerDown: (e: ReactPointerEvent) => handleCanvasDown(e),
       onPointerMove: handleCanvasMove,
       onPointerUp: (e: ReactPointerEvent) => handleCanvasUp(e, false),
       onPointerCancel: (e: ReactPointerEvent) => handleCanvasUp(e, true),
@@ -1532,12 +1542,10 @@ export default function Planner() {
                             if (el) plantEls.current.set(p.id, el);
                             else plantEls.current.delete(p.id);
                           }}
+                          data-plant-id={p.id}
                           transform={`translate(${t.x} ${
                             WORLD_H - t.y
                           }) rotate(${t.rot})`}
-                          onPointerDown={(e) =>
-                            handleCanvasDown(e, p.id)
-                          }
                           style={{
                             cursor: gesturing ? "grabbing" : "grab",
                           }}
