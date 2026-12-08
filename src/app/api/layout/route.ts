@@ -9,8 +9,8 @@ import type { LayoutData } from "@/lib/catalog";
 // terrain and wire queries.)
 export async function GET() {
   const [placements, settingsRows] = await Promise.all([
-    query<{ id: number; type: string; x: number; y: number; rot: number; group_id: string | null; w: number | null; d: number | null }>(
-      "SELECT id, type, x, y, rot, group_id, w, d FROM placements WHERE user_id = $1 ORDER BY id",
+    query<{ id: number; type: string; x: number; y: number; z: number | null; rot: number; group_id: string | null; w: number | null; d: number | null }>(
+      "SELECT id, type, x, y, rot, group_id, w, d, z FROM placements WHERE user_id = $1 ORDER BY id",
       [OWNER_ID],
     ),
     query<{ key: string; value: string }>(
@@ -28,6 +28,7 @@ export async function GET() {
       type: p.type,
       x: p.x,
       y: p.y,
+      z: p.z ?? 0,
       rot: p.rot,
       groupId: p.group_id,
       w: p.w,

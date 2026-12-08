@@ -20,6 +20,8 @@ export async function PATCH(
   };
   if (Number.isFinite(Number(body?.x))) push("x", Number(body.x));
   if (Number.isFinite(Number(body?.y))) push("y", Number(body.y));
+  if (body?.z !== undefined && Number.isFinite(Number(body?.z)))
+    push("z", Number(body.z));
   if (Number.isFinite(Number(body?.rot))) push("rot", Number(body.rot));
   // Stored footprint (resizable components): an explicit null clears
   // it back to the def's footprint, a finite number sets it.

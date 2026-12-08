@@ -37,6 +37,8 @@ interface PlacedLike {
   plantType: string;
   x: number;
   y: number;
+  /** Elevation above the floor in feet (the up/down axis). */
+  z: number;
   rot: number;
   w: number | null;
   d: number | null;
@@ -262,15 +264,19 @@ function buildRoom(scene: THREE.Scene) {
 export function Garage3D({
   placements,
   resetNonce,
+  onMovePiece,
 }: {
   placements: PlacedLike[];
   /** Bumped by the header's Reset view button while the 3D view is
       up: restores the orbit to its initial framing. */
   resetNonce?: number;
+  /** A 3D axis-move drop: new plan position + elevation for one
+      placement (the click-cycle move, Jonathan's order 2026-12-07). */
+  onMovePiece?: (id: number, x: number, y: number, z: number) => void;
 }) {
   const mountRef = useRef<HTMLDivElement>(null);
-  const propsRef = useRef({ placements });
-  propsRef.current = { placements };
+  const propsRef = useRef({ placements, onMovePiece });
+  propsRef.current = { placements, onMovePiece };
   const stateRef = useRef<{
     rebuild: (p: PlacedLike[]) => void;
     resetCamera?: () => void;
@@ -353,6 +359,138 @@ export function Garage3D({
 
     const piecesGroup = new THREE.Group();
     scene.add(piecesGroup);
+    const pieceGroups = new Map<number, THREE.Group>();
+
+    // ---- click-cycle selection (Jonathan's order, 2026-12-07,
+    // gate plan v3) ------------------------------------------------
+    // A no-drag press on a piece cycles its move mode by one:
+    // default → up/down → left/right → towards/away → default.
+    // Dragging at all does NOT advance the mode; a drag moves the
+    // piece only along the active mode's axis, half-foot snap on
+    // every axis, stopped by the floor, the walls and the ceiling.
+    // Clicking off a piece resets the count to default and clears
+    // the selection; switching pieces starts the count over at
+    // default. A drag with no active mode does nothing to any
+    // piece — the view's gestures run exactly as they always have.
+    type AxisMode = 0 | 1 | 2 | 3; // 0 default · 1 up/down · 2 left/right · 3 towards/away
+    const MODE_COLORS = [0xffffff, 0xff3b30, 0x2f7bff, 0x2ecc71];
+    const sel: { id: number | null; mode: AxisMode } = { id: null, mode: 0 };
+    const selGroup = new THREE.Group();
+    scene.add(selGroup);
+    let selParts: {
+      outline: THREE.LineSegments;
+      sprite: THREE.Sprite | null;
+      h: number;
+    } | null = null;
+
+    const makeIconTexture = (mode: AxisMode): THREE.Texture => {
+      const c = document.createElement("canvas");
+      c.width = 128;
+      c.height = 128;
+      const ctx = c.getContext("2d")!;
+      ctx.beginPath();
+      ctx.arc(64, 64, 56, 0, Math.PI * 2);
+      ctx.fillStyle = `#${MODE_COLORS[mode].toString(16).padStart(6, "0")}`;
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 9;
+      ctx.lineCap = "round";
+      const head = (x: number, y: number, ang: number) => {
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(
+          x - 20 * Math.cos(ang - 0.42),
+          y - 20 * Math.sin(ang - 0.42),
+        );
+        ctx.moveTo(x, y);
+        ctx.lineTo(
+          x - 20 * Math.cos(ang + 0.42),
+          y - 20 * Math.sin(ang + 0.42),
+        );
+        ctx.stroke();
+      };
+      ctx.beginPath();
+      if (mode === 1) {
+        ctx.moveTo(64, 28);
+        ctx.lineTo(64, 100);
+        ctx.stroke();
+        head(64, 24, -Math.PI / 2);
+        head(64, 104, Math.PI / 2);
+      } else if (mode === 2) {
+        ctx.moveTo(28, 64);
+        ctx.lineTo(100, 64);
+        ctx.stroke();
+        head(24, 64, Math.PI);
+        head(104, 64, 0);
+      } else {
+        ctx.moveTo(38, 90);
+        ctx.lineTo(90, 38);
+        ctx.stroke();
+        head(34, 94, Math.PI * 0.75);
+        head(94, 34, -Math.PI * 0.25);
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    };
+
+    const positionSelVisual = (x: number, y: number, z: number) => {
+      if (!selParts) return;
+      const [cx, cz] = toThree(x, y);
+      selParts.outline.position.set(cx, z + selParts.h / 2, cz);
+      if (selParts.sprite)
+        selParts.sprite.position.set(cx, z + selParts.h + 0.62, cz);
+    };
+
+    const updateSelVisual = () => {
+      while (selGroup.children.length > 0) {
+        const child = selGroup.children.pop()!;
+        selGroup.remove(child);
+        child.traverse((o) => {
+          if (o instanceof THREE.LineSegments) {
+            o.geometry.dispose();
+            (o.material as THREE.Material).dispose();
+          }
+          if (o instanceof THREE.Sprite) {
+            const m = o.material as THREE.SpriteMaterial;
+            m.map?.dispose();
+            m.dispose();
+          }
+        });
+      }
+      selParts = null;
+      if (sel.id != null) {
+        const p = propsRef.current.placements.find((q) => q.id === sel.id);
+        if (p) {
+          const def = componentByType(p.plantType);
+          const outline = new THREE.LineSegments(
+            new THREE.EdgesGeometry(
+              new THREE.BoxGeometry(def.w + 0.08, def.h + 0.08, def.d + 0.08),
+            ),
+            new THREE.LineBasicMaterial({ color: MODE_COLORS[sel.mode] }),
+          );
+          outline.rotation.y = -THREE.MathUtils.degToRad(p.rot);
+          selGroup.add(outline);
+          let sprite: THREE.Sprite | null = null;
+          if (sel.mode !== 0) {
+            sprite = new THREE.Sprite(
+              new THREE.SpriteMaterial({
+                map: makeIconTexture(sel.mode),
+                depthTest: false,
+                transparent: true,
+              }),
+            );
+            sprite.scale.set(0.95, 0.95, 1);
+            sprite.renderOrder = 999;
+            selGroup.add(sprite);
+          }
+          selParts = { outline, sprite, h: def.h };
+          positionSelVisual(p.x, p.y, p.z);
+        }
+      }
+      dirty = true;
+    };
+
     const rebuild = (ps: PlacedLike[]) => {
       while (piecesGroup.children.length > 0) {
         const child = piecesGroup.children.pop()!;
@@ -364,14 +502,18 @@ export function Garage3D({
           }
         });
       }
+      pieceGroups.clear();
       for (const p of ps) {
         const def = componentByType(p.plantType);
         const g = buildPiece(def);
         const [cx, cz] = toThree(p.x, p.y);
-        g.position.set(cx, 0, cz);
+        g.position.set(cx, p.z, cz);
         g.rotation.y = -THREE.MathUtils.degToRad(p.rot);
+        g.userData.placementId = p.id;
         piecesGroup.add(g);
+        pieceGroups.set(p.id, g);
       }
+      updateSelVisual();
       dirty = true;
     };
     stateRef.current = { rebuild };
@@ -455,11 +597,180 @@ export function Garage3D({
     };
     if (stateRef.current) stateRef.current.resetCamera = resetCamera;
 
+    // ---- click-cycle press tracking ------------------------------
+    // A press still within TAP_SLOP px when it lifts is a click;
+    // past it, it is a drag. Only a press on the SELECTED piece
+    // while a mode is active can become an axis drag — every other
+    // press keeps the view's existing gestures (the ground-grab
+    // pan below), exactly as it always has been.
+    const TAP_SLOP = 10;
+    let pressCand: {
+      pointerId: number;
+      hitId: number | null;
+      startX: number;
+      startY: number;
+    } | null = null;
+    let axisDrag: {
+      pointerId: number;
+      id: number;
+      mode: AxisMode;
+      startX: number;
+      startY: number;
+      startZ: number;
+      startClientX: number;
+      startClientY: number;
+      floorStart: { x: number; z: number } | null;
+      liveX: number;
+      liveY: number;
+      liveZ: number;
+    } | null = null;
+
+    const pickPiece = (px: number, py: number): number | null => {
+      const rect = el.getBoundingClientRect();
+      const ndc = new THREE.Vector2(
+        ((px - rect.left) / rect.width) * 2 - 1,
+        -(((py - rect.top) / rect.height) * 2 - 1),
+      );
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(ndc, camera);
+      const hits = ray.intersectObjects(piecesGroup.children, true);
+      for (const hit of hits) {
+        let o: THREE.Object3D | null = hit.object;
+        while (o) {
+          if (typeof o.userData.placementId === "number")
+            return o.userData.placementId;
+          o = o.parent;
+        }
+      }
+      return null;
+    };
+
+    const snapHalfF = (v: number) => Math.round(v * 2) / 2;
+
+    /** Keep a piece's rotated footprint inside the room (the wall
+        limit): its plan position clamps so no part of it crosses a
+        wall. */
+    const clampToRoom = (
+      p: PlacedLike,
+      nx: number,
+      ny: number,
+    ): [number, number] => {
+      const def = componentByType(p.plantType);
+      const th = THREE.MathUtils.degToRad(p.rot);
+      const hw =
+        (Math.abs(Math.cos(th)) * def.w + Math.abs(Math.sin(th)) * def.d) / 2;
+      const hd =
+        (Math.abs(Math.sin(th)) * def.w + Math.abs(Math.cos(th)) * def.d) / 2;
+      return [
+        Math.min(WORLD_W - hw, Math.max(hw, nx)),
+        Math.min(WORLD_H - hd, Math.max(hd, ny)),
+      ];
+    };
+
+    const restoreAxisDrag = () => {
+      if (!axisDrag) return;
+      const g = pieceGroups.get(axisDrag.id);
+      if (g) {
+        const [tx, tz] = toThree(axisDrag.startX, axisDrag.startY);
+        g.position.set(tx, axisDrag.startZ, tz);
+      }
+      positionSelVisual(axisDrag.startX, axisDrag.startY, axisDrag.startZ);
+      dirty = true;
+    };
+
+    const beginAxisDrag = (e: PointerEvent) => {
+      if (!pressCand || pressCand.hitId == null) return;
+      const p = propsRef.current.placements.find(
+        (q) => q.id === pressCand!.hitId,
+      );
+      if (!p) return;
+      axisDrag = {
+        pointerId: e.pointerId,
+        id: p.id,
+        mode: sel.mode,
+        startX: p.x,
+        startY: p.y,
+        startZ: p.z,
+        startClientX: pressCand.startX,
+        startClientY: pressCand.startY,
+        floorStart: rayToFloor(pressCand.startX, pressCand.startY),
+        liveX: p.x,
+        liveY: p.y,
+        liveZ: p.z,
+      };
+    };
+
+    const moveAxisDrag = (e: PointerEvent) => {
+      if (!axisDrag) return;
+      const ad = axisDrag;
+      const p = propsRef.current.placements.find((q) => q.id === ad.id);
+      if (!p) return;
+      const def = componentByType(p.plantType);
+      let nx = ad.startX;
+      let ny = ad.startY;
+      let nz = ad.startZ;
+      if (ad.mode === 1) {
+        // Up/down: screen travel → feet at the piece's own depth.
+        const g = pieceGroups.get(ad.id);
+        const dist = g ? camera.position.distanceTo(g.position) : orbit.dist;
+        const visH =
+          2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+        const fpp = visH / Math.max(1, el.clientHeight);
+        nz = snapHalfF(ad.startZ + (ad.startClientY - e.clientY) * fpp);
+        // Floor and ceiling limits.
+        nz = Math.min(WALL_H - def.h, Math.max(0, nz));
+      } else {
+        const now = rayToFloor(e.clientX, e.clientY);
+        if (now && ad.floorStart) {
+          const dtx = now.x - ad.floorStart.x;
+          const dtz = now.z - ad.floorStart.z;
+          // The active axis in three space, from the camera: its
+          // right vector (left/right mode) or its forward vector
+          // projected on the floor (towards/away mode).
+          const me = camera.matrixWorld.elements;
+          let ax = 0;
+          let az = 0;
+          if (ad.mode === 2) {
+            ax = me[0];
+            az = me[2];
+          } else {
+            ax = -me[8];
+            az = -me[10];
+          }
+          const len = Math.hypot(ax, az) || 1;
+          ax /= len;
+          az /= len;
+          const delta = dtx * ax + dtz * az;
+          // three → plan: dx follows three X, dy opposes three Z.
+          nx = snapHalfF(ad.startX + delta * ax);
+          ny = snapHalfF(ad.startY - delta * az);
+          [nx, ny] = clampToRoom(p, nx, ny);
+        }
+      }
+      ad.liveX = nx;
+      ad.liveY = ny;
+      ad.liveZ = nz;
+      const g = pieceGroups.get(ad.id);
+      if (g) {
+        const [tx, tz] = toThree(nx, ny);
+        g.position.set(tx, nz, tz);
+      }
+      positionSelVisual(nx, ny, nz);
+      dirty = true;
+    };
+
     const onDown = (e: PointerEvent) => {
       el.setPointerCapture?.(e.pointerId);
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (mode === "inert") return;
       if (pointers.size === 2) {
+        // A second finger ends any press/axis drag where it stands:
+        // an in-progress axis drag is cancelled back to its start.
+        if (axisDrag) {
+          restoreAxisDrag();
+          axisDrag = null;
+        }
+        pressCand = null;
         const [a, b] = [...pointers.values()] as [
           { x: number; y: number },
           { x: number; y: number },
@@ -475,7 +786,21 @@ export function Garage3D({
       }
       if (pointers.size === 1) {
         mode = "one";
-        grab = rayToFloor(e.clientX, e.clientY);
+        const hitId = pickPiece(e.clientX, e.clientY);
+        pressCand = {
+          pointerId: e.pointerId,
+          hitId,
+          startX: e.clientX,
+          startY: e.clientY,
+        };
+        if (hitId != null && hitId === sel.id && sel.mode !== 0) {
+          // A press on the active piece: a click will cycle the
+          // mode, a drag will move it along the active axis — the
+          // ground-grab pan must not also run for this press.
+          grab = null;
+        } else {
+          grab = rayToFloor(e.clientX, e.clientY);
+        }
       }
     };
 
@@ -484,6 +809,31 @@ export function Garage3D({
       if (!tracked) return;
       tracked.x = e.clientX;
       tracked.y = e.clientY;
+      if (axisDrag && e.pointerId === axisDrag.pointerId) {
+        moveAxisDrag(e);
+        return;
+      }
+      if (
+        mode === "one" &&
+        pressCand &&
+        pressCand.pointerId === e.pointerId &&
+        pressCand.hitId != null &&
+        pressCand.hitId === sel.id &&
+        sel.mode !== 0
+      ) {
+        // A press on the active piece: past the slop it becomes an
+        // axis drag; within it, it is still a would-be click, so
+        // nothing moves yet (and the pan never grabbed this press).
+        const moved = Math.hypot(
+          e.clientX - pressCand.startX,
+          e.clientY - pressCand.startY,
+        );
+        if (moved > TAP_SLOP) {
+          beginAxisDrag(e);
+          if (axisDrag) moveAxisDrag(e);
+        }
+        return;
+      }
       if (mode === "one" && grab) {
         const now = rayToFloor(e.clientX, e.clientY);
         if (now) {
@@ -535,7 +885,65 @@ export function Garage3D({
     };
 
     const onUp = (e: PointerEvent) => {
+      const wasAxisDrag =
+        axisDrag && axisDrag.pointerId === e.pointerId ? axisDrag : null;
+      const cand =
+        pressCand && pressCand.pointerId === e.pointerId ? pressCand : null;
+      if (axisDrag && axisDrag.pointerId === e.pointerId) axisDrag = null;
+      if (pressCand && pressCand.pointerId === e.pointerId) pressCand = null;
       pointers.delete(e.pointerId);
+      if (wasAxisDrag) {
+        if (e.type === "pointercancel") {
+          // A cancelled drag never happened: the piece goes back.
+          const g = pieceGroups.get(wasAxisDrag.id);
+          if (g) {
+            const [tx, tz] = toThree(wasAxisDrag.startX, wasAxisDrag.startY);
+            g.position.set(tx, wasAxisDrag.startZ, tz);
+          }
+          positionSelVisual(
+            wasAxisDrag.startX,
+            wasAxisDrag.startY,
+            wasAxisDrag.startZ,
+          );
+          dirty = true;
+        } else {
+          // The drop: the axis move commits through the save path.
+          // A drag never advances the mode.
+          propsRef.current.onMovePiece?.(
+            wasAxisDrag.id,
+            wasAxisDrag.liveX,
+            wasAxisDrag.liveY,
+            wasAxisDrag.liveZ,
+          );
+        }
+        if (pointers.size === 0) {
+          mode = "idle";
+          grab = null;
+        }
+        return;
+      }
+      if (cand && pointers.size === 0 && mode === "one") {
+        const moved = Math.hypot(
+          e.clientX - cand.startX,
+          e.clientY - cand.startY,
+        );
+        if (moved <= TAP_SLOP) {
+          // A click. On the selected piece it cycles the mode by
+          // one; on a different piece it selects that piece with
+          // the count started over at default; off any piece it
+          // resets the count to default and clears the selection.
+          if (cand.hitId == null) {
+            sel.id = null;
+            sel.mode = 0;
+          } else if (cand.hitId === sel.id) {
+            sel.mode = ((sel.mode + 1) % 4) as AxisMode;
+          } else {
+            sel.id = cand.hitId;
+            sel.mode = 0;
+          }
+          updateSelVisual();
+        }
+      }
       if (mode === "two") {
         two = null;
         mode = pointers.size > 0 ? "inert" : "idle";

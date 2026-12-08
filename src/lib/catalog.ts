@@ -12,6 +12,9 @@ export interface Placement {
   type: string;
   x: number;
   y: number;
+  /** Elevation above the floor in feet (the 3D view's up/down
+      axis); 0 = sitting on the floor. */
+  z: number;
   rot: number;
   groupId: string | null;
   /** Stored footprint (feet); null = the catalog def's footprint. */

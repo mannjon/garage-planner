@@ -39,6 +39,8 @@ interface PlacementRow {
   plantType: string;
   x: number;
   y: number;
+  /** Elevation above the floor in feet (3D up/down axis); 0 = floor. */
+  z: number;
   rot: number;
   groupId: number | null;
   /** Stored footprint in feet; null = the def's footprint. The
@@ -57,6 +59,7 @@ interface LayoutResponse {
     type: string;
     x: number;
     y: number;
+    z: number;
     rot: number;
     groupId: string | null;
     w: number | null;
@@ -75,6 +78,7 @@ async function fetchLayout(): Promise<GarageState> {
       plantType: p.type,
       x: p.x,
       y: p.y,
+      z: p.z ?? 0,
       rot: p.rot,
       groupId: null,
       w: p.w ?? null,
@@ -544,6 +548,7 @@ export default function Planner() {
           type: row.plantType,
           x: row.x,
           y: row.y,
+          z: row.z,
           rot: row.rot,
           groupId: null,
           w: row.w,
@@ -610,6 +615,25 @@ export default function Planner() {
           : s,
       );
       patchPlacement(id, { x, y, rot });
+    },
+    [patchPlacement],
+  );
+
+  /** A 3D axis-move drop (Jonathan's 3D click-cycle order,
+      2026-12-07): position plus elevation, rotation untouched. */
+  const move3DMutation = useCallback(
+    (id: number, x: number, y: number, z: number) => {
+      setState((s) =>
+        s
+          ? {
+              ...s,
+              placements: s.placements.map((p) =>
+                p.id === id ? { ...p, x, y, z } : p,
+              ),
+            }
+          : s,
+      );
+      patchPlacement(id, { x, y, z });
     },
     [patchPlacement],
   );
@@ -769,6 +793,7 @@ export default function Planner() {
         plantType: type,
         x: fx,
         y: fy,
+        z: 0,
         rot,
         groupId: null,
         w: null,
@@ -1429,79 +1454,106 @@ export default function Planner() {
     setSelectedId(null);
   }, [selectedId, removeMutation]);
 
-  // ---- drawer tile drag-out (the cloned app's) -------------------
-  // A tile press that travels becomes a drag: a ghost follows the
-  // finger, the drawer closes under it, and the drop places the
-  // piece. A tile press that never travels places NOTHING — there
-  // is no tap-to-place anywhere in this app.
+  // ---- drawer tile drag-out (the yard planner's pattern) ---------
+  // A tile press records ONLY the press (no capture, no
+  // preventDefault), so the browser stays free to take a vertical
+  // touch for scrolling the tile list (touch-action: pan-y). A
+  // window watcher then decides on the first decisive movement —
+  // 6 px, dominant axis: if horizontal travel wins, the touch
+  // becomes a drag-out (a ghost follows the finger, the drawer
+  // closes under it, and the drop places the piece); if vertical
+  // travel wins, the touch is marked "scroll" and can NEVER become
+  // a drag afterwards. A tile press that never becomes a drag
+  // places NOTHING — there is no tap-to-place anywhere in this app.
   const tileDrag = useRef<{
     pointerId: number;
     type: string;
     startX: number;
     startY: number;
-    active: boolean;
+    mode: "pending" | "dragging" | "scroll";
   } | null>(null);
   const [ghost, setGhost] = useState<{
     type: string;
     x: number;
     y: number;
   } | null>(null);
+  // The window watcher is registered once; it reads the latest
+  // placeAt and view mode through refs so it never needs
+  // re-registering.
+  const placeAtRef = useRef(placeAt);
+  placeAtRef.current = placeAt;
+  const viewModeRef = useRef(viewMode);
+  viewModeRef.current = viewMode;
 
-  const onTilePointerDown = useCallback(
-    (e: ReactPointerEvent, type: string) => {
-      e.preventDefault();
-      (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
-      tileDrag.current = {
-        pointerId: e.pointerId,
-        type,
-        startX: e.clientX,
-        startY: e.clientY,
-        active: false,
-      };
-    },
-    [],
-  );
-
-  const onTilePointerMove = useCallback((e: ReactPointerEvent) => {
-    const td = tileDrag.current;
-    if (!td || td.pointerId !== e.pointerId) return;
-    if (!td.active) {
-      if (Math.hypot(e.clientX - td.startX, e.clientY - td.startY) < 10)
-        return;
-      td.active = true;
-      setDrawerOpen(false);
-      setDrawerDrag(null);
-    }
-    setGhost({ type: td.type, x: e.clientX, y: e.clientY });
-  }, []);
-
-  const onTilePointerUp = useCallback(
-    (e: ReactPointerEvent) => {
+  useEffect(() => {
+    const onMove = (ev: PointerEvent) => {
       const td = tileDrag.current;
-      if (!td || td.pointerId !== e.pointerId) return;
+      if (!td || td.pointerId !== ev.pointerId) return;
+      if (td.mode === "pending") {
+        const dx = ev.clientX - td.startX;
+        const dy = ev.clientY - td.startY;
+        if (Math.abs(dx) >= 6 && Math.abs(dx) > Math.abs(dy)) {
+          td.mode = "dragging";
+          setDrawerOpen(false);
+          setDrawerDrag(null);
+          setGhost({ type: td.type, x: ev.clientX, y: ev.clientY });
+        } else if (Math.abs(dy) >= 6 && Math.abs(dy) >= Math.abs(dx)) {
+          // Vertical won: this touch is the browser's scroll. It
+          // can never become a drag now.
+          td.mode = "scroll";
+        }
+        return;
+      }
+      if (td.mode !== "dragging") return;
+      setGhost({ type: td.type, x: ev.clientX, y: ev.clientY });
+    };
+    const onUp = (ev: PointerEvent) => {
+      const td = tileDrag.current;
+      if (!td || td.pointerId !== ev.pointerId) return;
       tileDrag.current = null;
       setGhost(null);
-      if (!td.active) return; // a plain tap on a tile places nothing
+      if (td.mode !== "dragging") return; // a tap or scroll places nothing
       const el = containerRef.current;
-      if (!el || viewMode !== "top") return;
+      if (!el || viewModeRef.current !== "top") return;
       const rect = el.getBoundingClientRect();
-      const sx = e.clientX - rect.left;
-      const sy = e.clientY - rect.top;
+      const sx = ev.clientX - rect.left;
+      const sy = ev.clientY - rect.top;
       if (sx < 0 || sy < 0 || sx > rect.width || sy > rect.height) return;
       const [wx, wy] = screenToWorld(sx, sy);
-      placeAt(td.type, wx, wy, 0);
-    },
-    [placeAt, screenToWorld, viewMode],
-  );
+      placeAtRef.current(td.type, wx, wy, 0);
+    };
+    const onCancel = (ev: PointerEvent) => {
+      const td = tileDrag.current;
+      if (!td || td.pointerId !== ev.pointerId) return;
+      // The browser took the touch (native scroll) or the gesture
+      // was interrupted: forget it, place nothing.
+      tileDrag.current = null;
+      setGhost(null);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+    };
+  }, []);
 
-  const tileHandlers = useMemo(
-    () => ({
-      onPointerMove: onTilePointerMove,
-      onPointerUp: onTilePointerUp,
-      onPointerCancel: onTilePointerUp,
-    }),
-    [onTilePointerMove, onTilePointerUp],
-  );
+  const onTilePointerDown = (e: ReactPointerEvent, type: string) => {
+    if (tileDrag.current) return; // one touch tracked at a time
+    // Record ONLY: no capture, no preventDefault. The browser
+    // stays free to take this touch for scrolling (touch-action:
+    // pan-y); the window watcher decides scroll-vs-drag on the
+    // first moves.
+    tileDrag.current = {
+      pointerId: e.pointerId,
+      type,
+      startX: e.clientX,
+      startY: e.clientY,
+      mode: "pending",
+    };
+  };
 
   // ---- drawer open/close gestures (the cloned app's) -------------
   // The drawer follows the thumb: a rightward pull on the closed
@@ -1583,7 +1635,6 @@ export default function Planner() {
         type="button"
         aria-label={`Drag out a ${def.type} to place it`}
         onPointerDown={(e) => onTilePointerDown(e, def.type)}
-        {...tileHandlers}
         className="flex w-full flex-col items-center justify-center px-1 py-2"
         style={{
           background: "#595959",
@@ -1746,7 +1797,11 @@ export default function Planner() {
       </header>
 
       {viewMode === "3d" ? (
-        <Garage3D placements={placements} resetNonce={camResetNonce} />
+        <Garage3D
+          placements={placements}
+          resetNonce={camResetNonce}
+          onMovePiece={move3DMutation}
+        />
       ) : (
         <div className="relative min-h-0 flex-1">
           <div

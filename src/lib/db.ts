@@ -50,6 +50,10 @@ CREATE INDEX IF NOT EXISTS placements_user_idx ON placements(user_id);
 ALTER TABLE placements ADD COLUMN IF NOT EXISTS w DOUBLE PRECISION;
 ALTER TABLE placements ADD COLUMN IF NOT EXISTS d DOUBLE PRECISION;
 
+-- Elevation (the 3D view's up/down axis, Jonathan's order
+-- 2026-12-07): feet above the floor, 0 for every pre-existing row.
+ALTER TABLE placements ADD COLUMN IF NOT EXISTS z DOUBLE PRECISION NOT NULL DEFAULT 0;
+
 CREATE TABLE IF NOT EXISTS settings (
   user_id INTEGER NOT NULL DEFAULT 0,
   key     TEXT NOT NULL,
