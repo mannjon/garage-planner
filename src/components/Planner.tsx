@@ -381,6 +381,12 @@ type OneGesture =
           its POST lands — possibly mid-drag — so the copy's current
           row is re-resolved as the one new row not in this set. */
       knownIds: Set<number> | null;
+      /** The placements state captured just BEFORE the copy
+          spawned, held in the gesture: it becomes a history entry
+          only if the copy's drop settles as a kept copy; a
+          cancelled copy (no-drag lift, second-finger abandon)
+          pushes nothing. */
+      preCopySnapshot: PlacementRow[] | null;
     }
   | {
       kind: "press";
@@ -416,6 +422,8 @@ type OneGesture =
           piece's position) at the moment the copy spawns. */
       grabDX: number;
       grabDY: number;
+      /** The pre-spawn placements snapshot (see the plant variant). */
+      preCopySnapshot: PlacementRow[] | null;
     };
 
 interface TwoGesture {
@@ -530,6 +538,34 @@ export default function Planner() {
     return () => clearTimeout(t);
   }, [saveError]);
 
+  // ---- undo / redo history ---------------------------------------
+  // Snapshots of the whole placements state, taken BEFORE a
+  // committed change is applied (one per user-level action, pushed
+  // at the mutation sites below). In-session only: nothing is
+  // persisted and there is no schema or route for history. The
+  // stacks live in React state so the header Undo/Redo buttons
+  // enable and dim off their lengths; refs mirror them so the
+  // gesture callbacks always read the current stacks.
+  const [undoStack, setUndoStack] = useState<PlacementRow[][]>([]);
+  const [redoStack, setRedoStack] = useState<PlacementRow[][]>([]);
+  const undoStackRef = useRef<PlacementRow[][]>([]);
+  const redoStackRef = useRef<PlacementRow[][]>([]);
+
+  /** A deep copy of the placements state as it stands right now. */
+  const snapshotPlacements = useCallback(
+    (): PlacementRow[] => dataRef.current.placements.map((p) => ({ ...p })),
+    [],
+  );
+
+  /** Push a pre-change snapshot onto the undo stack. Every push
+      clears the redo stack: a new committed change forks history. */
+  const pushHistory = useCallback((snap: PlacementRow[]) => {
+    undoStackRef.current = [...undoStackRef.current, snap];
+    redoStackRef.current = [];
+    setUndoStack(undoStackRef.current);
+    setRedoStack([]);
+  }, []);
+
   // ---- mutations (the cloned app's optimistic REST pattern) -----
 
   const tempIdRef = useRef(-1);
@@ -623,6 +659,12 @@ export default function Planner() {
       2026-12-07): position plus elevation, rotation untouched. */
   const move3DMutation = useCallback(
     (id: number, x: number, y: number, z: number) => {
+      // One history entry per committed axis-move drag, holding
+      // the pre-move state (the 3D drag previews inside three.js
+      // only, so the placements state is still pre-move here).
+      // Garage3D calls this once per committed drag — a cancelled
+      // drag never reaches it.
+      pushHistory(snapshotPlacements());
       setState((s) =>
         s
           ? {
@@ -635,7 +677,7 @@ export default function Planner() {
       );
       patchPlacement(id, { x, y, z });
     },
-    [patchPlacement],
+    [patchPlacement, pushHistory, snapshotPlacements],
   );
 
   /** Apply a whole transform set (a drag or twist settle). */
@@ -674,6 +716,131 @@ export default function Planner() {
     },
     [flashSaveError],
   );
+
+  // ---- undo / redo application -----------------------------------
+  // Applying a snapshot sets the local placements to it AND syncs
+  // the database through the same placement endpoints the mutations
+  // use, so the saved layout matches the screen: rows the snapshot
+  // has that the screen lacks are created (POST), rows the screen
+  // has that the snapshot lacks are deleted (DELETE), rows whose
+  // fields differ are updated (PATCH) — matched by id throughout.
+  // A recreated row may come back with a new server id; the local
+  // state is reconciled with the returned ids so screen and
+  // database agree. Applying a snapshot never pushes history.
+
+  /** POST one placement row (the addMutation create, minus the
+      optimistic temp id): resolves with the server id. */
+  const postPlacement = useCallback(
+    async (row: PlacementRow): Promise<number> => {
+      const r = await fetch("/api/placements", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: row.plantType,
+          x: row.x,
+          y: row.y,
+          z: row.z,
+          rot: row.rot,
+          groupId: null,
+          w: row.w,
+          d: row.d,
+        }),
+      });
+      if (!r.ok) throw new Error("save failed");
+      const { id } = (await r.json()) as { id: number };
+      setSaveError(null);
+      return id;
+    },
+    [],
+  );
+
+  /** DELETE one placement row (the removeMutation save, minus the
+      local filter — applySnapshot sets the state wholesale). */
+  const deletePlacement = useCallback(
+    (id: number) => {
+      fetch(`/api/placements/${id}`, { method: "DELETE" })
+        .then((r) => {
+          if (!r.ok) throw new Error("save failed");
+          setSaveError(null);
+        })
+        .catch(flashSaveError);
+    },
+    [flashSaveError],
+  );
+
+  const applySnapshot = useCallback(
+    (snap: PlacementRow[]) => {
+      const current = dataRef.current.placements;
+      const snapIds = new Set(snap.map((r) => r.id));
+      for (const row of current) {
+        if (row.id > 0 && !snapIds.has(row.id)) deletePlacement(row.id);
+      }
+      void (async () => {
+        const finalRows: PlacementRow[] = [];
+        for (const row of snap) {
+          const cur = current.find((c) => c.id === row.id);
+          if (cur) {
+            if (
+              cur.x !== row.x ||
+              cur.y !== row.y ||
+              cur.z !== row.z ||
+              cur.rot !== row.rot ||
+              cur.w !== row.w ||
+              cur.d !== row.d
+            ) {
+              patchPlacement(row.id, {
+                x: row.x,
+                y: row.y,
+                z: row.z,
+                rot: row.rot,
+                w: row.w,
+                d: row.d,
+              });
+            }
+            finalRows.push({ ...row });
+          } else if (row.id > 0) {
+            try {
+              const newId = await postPlacement(row);
+              finalRows.push({ ...row, id: newId });
+            } catch {
+              flashSaveError();
+              finalRows.push({ ...row });
+            }
+          } else {
+            finalRows.push({ ...row });
+          }
+        }
+        setState((s) => (s ? { ...s, placements: finalRows } : s));
+        // A selection whose piece no longer exists is cleared.
+        const sel = selectedRef.current;
+        if (sel != null && !finalRows.some((r) => r.id === sel))
+          setSelectedId(null);
+      })();
+    },
+    [deletePlacement, patchPlacement, postPlacement, flashSaveError],
+  );
+
+  const undo = useCallback(() => {
+    const stack = undoStackRef.current;
+    if (stack.length === 0) return;
+    const snap = stack[stack.length - 1]!;
+    undoStackRef.current = stack.slice(0, -1);
+    redoStackRef.current = [...redoStackRef.current, snapshotPlacements()];
+    setUndoStack(undoStackRef.current);
+    setRedoStack(redoStackRef.current);
+    applySnapshot(snap);
+  }, [applySnapshot, snapshotPlacements]);
+
+  const redo = useCallback(() => {
+    const stack = redoStackRef.current;
+    if (stack.length === 0) return;
+    const snap = stack[stack.length - 1]!;
+    redoStackRef.current = stack.slice(0, -1);
+    undoStackRef.current = [...undoStackRef.current, snapshotPlacements()];
+    setUndoStack(undoStackRef.current);
+    setRedoStack(redoStackRef.current);
+    applySnapshot(snap);
+  }, [applySnapshot, snapshotPlacements]);
 
   // Container size + fit-to-window on first layout. The view persists
   // across remounts of the canvas (the yard's behavior).
@@ -779,7 +946,13 @@ export default function Planner() {
       creates (the cloned app's law). Returns the new row's id, or
       null when the point is outside the room. */
   const placeAt = useCallback(
-    (type: string, wx: number, wy: number, rot: number): number | null => {
+    (
+      type: string,
+      wx: number,
+      wy: number,
+      rot: number,
+      opts?: { history?: boolean },
+    ): number | null => {
       if (!inRoom(wx, wy)) return null;
       const def = defOf(type);
       const [fx, fy] = flushToWalls(
@@ -789,6 +962,12 @@ export default function Planner() {
         def.d,
         rot,
       );
+      // A drawer drag-out placement (opts.history) is a committed
+      // change: hold the pre-placement state for undo. The copy
+      // spawn calls placeAt WITHOUT the flag — its history entry
+      // is the pre-spawn snapshot held in the gesture, pushed only
+      // when the copy's drop settles as a kept copy.
+      const before = opts?.history ? snapshotPlacements() : null;
       const id = addMutation({
         plantType: type,
         x: fx,
@@ -799,9 +978,10 @@ export default function Planner() {
         w: null,
         d: null,
       });
+      if (before) pushHistory(before);
       return id;
     },
-    [addMutation, defOf],
+    [addMutation, defOf, pushHistory, snapshotPlacements],
   );
 
   // ---- the pointer-session machine (the cloned app's) -----------
@@ -863,8 +1043,13 @@ export default function Planner() {
         g.knownIds = new Set(
           dataRef.current.placements.map((q) => q.id),
         );
+        // The pre-spawn state, held in the gesture: it becomes a
+        // history entry only if the copy's drop settles as a kept
+        // copy (finishOnePointer); a cancelled copy pushes nothing.
+        const before = snapshotPlacements();
         const id = placeAt(src.plantType, src.x, src.y, src.rot);
         if (id == null) return;
+        g.preCopySnapshot = before;
         g.copyId = id;
         if (g.kind === "press") {
           // Grab offsets as a plant drag on the source computes
@@ -883,7 +1068,7 @@ export default function Planner() {
       applyDomTransform(copy, t);
       setLive(new Map([[copy.id, t]]));
     },
-    [screenToWorld, placeAt, resolveCopyRow, applyDomTransform],
+    [screenToWorld, placeAt, resolveCopyRow, applyDomTransform, snapshotPlacements],
   );
 
   // ---- triple tap → copy drag -----------------------------------
@@ -967,6 +1152,7 @@ export default function Planner() {
             tapIndex,
             copyId: null,
             knownIds: null,
+            preCopySnapshot: null,
           };
           s.one = g;
           if (copying) {
@@ -989,6 +1175,7 @@ export default function Planner() {
             knownIds: null,
             grabDX: 0,
             grabDY: 0,
+            preCopySnapshot: null,
           };
           s.one = g;
           if (copying) {
@@ -1113,6 +1300,9 @@ export default function Planner() {
               cur.rot,
             );
           }
+          // The live drag only wrote transforms, so the placements
+          // state is still the pre-drag state: hold it for undo.
+          pushHistory(snapshotPlacements());
           moveMutation(lead.id, nx, ny, cur.rot);
         }
       }
@@ -1140,6 +1330,11 @@ export default function Planner() {
               copyRow.d ?? def.d,
               cur.rot,
             );
+            // The copy settles as a KEPT copy: the pre-spawn
+            // snapshot held in the gesture becomes a history entry
+            // now. (The remove branch below is a cancelled copy
+            // and pushes nothing.)
+            if (g.preCopySnapshot) pushHistory(g.preCopySnapshot);
             moveMutation(copyRow.id, nx, ny, cur.rot);
           } else {
             removeMutation(copyRow.id);
@@ -1153,7 +1348,15 @@ export default function Planner() {
         setSelectedId(null);
       }
     },
-    [live, moveMutation, removeMutation, resolveCopyRow, defOf],
+    [
+      live,
+      moveMutation,
+      removeMutation,
+      resolveCopyRow,
+      defOf,
+      pushHistory,
+      snapshotPlacements,
+    ],
   );
 
   /** A cancelled gesture (pointercancel, a pointer leaving mid-drag,
@@ -1450,9 +1653,11 @@ export default function Planner() {
 
   const removeSelected = useCallback(() => {
     if (selectedId == null) return;
+    // A committed change: hold the pre-remove state for undo.
+    pushHistory(snapshotPlacements());
     removeMutation(selectedId);
     setSelectedId(null);
-  }, [selectedId, removeMutation]);
+  }, [selectedId, removeMutation, pushHistory, snapshotPlacements]);
 
   // ---- drawer tile drag-out (the yard planner's pattern) ---------
   // A tile press records ONLY the press (no capture, no
@@ -1520,7 +1725,9 @@ export default function Planner() {
       const sy = ev.clientY - rect.top;
       if (sx < 0 || sy < 0 || sx > rect.width || sy > rect.height) return;
       const [wx, wy] = screenToWorld(sx, sy);
-      placeAtRef.current(td.type, wx, wy, 0);
+      // A drawer drag-out drop: placeAt pushes the pre-placement
+      // state onto the undo stack when the placement lands.
+      placeAtRef.current(td.type, wx, wy, 0, { history: true });
     };
     const onCancel = (ev: PointerEvent) => {
       const td = tileDrag.current;
@@ -1697,8 +1904,9 @@ export default function Planner() {
   return (
     <div className="fixed inset-0 flex flex-col overflow-hidden bg-[#171208] text-neutral-100">
       {/* Header — the cloned app's shell: the view switch in the
-          middle, the view controls (Reset view, Grid, Remove) at
-          the right end of the same row, present in both views.
+          middle, the view controls (Undo, Redo, Reset view, Grid,
+          Remove) at the right end of the same row, present in both
+          views.
           No account UI (the app has no login), no Dirt/Photo (yard
           content), no full-screen button (banned), no rotate
           buttons, no zoom buttons, no outlets toggle. */}
@@ -1733,6 +1941,48 @@ export default function Planner() {
           ))}
         </div>
         <div className="flex flex-1 items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={undo}
+            disabled={undoStack.length === 0}
+            aria-label="Undo"
+            title="Undo"
+            className="flex items-center justify-center"
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 8,
+              background: "rgba(20,16,8,0.72)",
+              color: undoStack.length === 0 ? "#8f887a" : "#f2ecd9",
+              opacity: undoStack.length === 0 ? 0.5 : 1,
+            }}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M9 14 4 9l5-5" />
+              <path d="M4 9h10a6 6 0 0 1 0 12h-3" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            onClick={redo}
+            disabled={redoStack.length === 0}
+            aria-label="Redo"
+            title="Redo"
+            className="flex items-center justify-center"
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 8,
+              background: "rgba(20,16,8,0.72)",
+              color: redoStack.length === 0 ? "#8f887a" : "#f2ecd9",
+              opacity: redoStack.length === 0 ? 0.5 : 1,
+            }}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="m15 14 5-5-5-5" />
+              <path d="M20 9H10a6 6 0 0 0 0 12h3" />
+            </svg>
+          </button>
           <button
             type="button"
             onClick={() => {
