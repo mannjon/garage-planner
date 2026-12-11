@@ -54,6 +54,11 @@ ALTER TABLE placements ADD COLUMN IF NOT EXISTS d DOUBLE PRECISION;
 -- 2026-12-07): feet above the floor, 0 for every pre-existing row.
 ALTER TABLE placements ADD COLUMN IF NOT EXISTS z DOUBLE PRECISION NOT NULL DEFAULT 0;
 
+-- Group membership (stack/group, Jonathan's order 2026-12-10):
+-- pieces sharing a group id move together; NULL = ungrouped, which
+-- is what every pre-existing row means.
+ALTER TABLE placements ADD COLUMN IF NOT EXISTS group_id TEXT;
+
 CREATE TABLE IF NOT EXISTS settings (
   user_id INTEGER NOT NULL DEFAULT 0,
   key     TEXT NOT NULL,

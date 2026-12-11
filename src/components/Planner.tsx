@@ -42,7 +42,8 @@ interface PlacementRow {
   /** Elevation above the floor in feet (3D up/down axis); 0 = floor. */
   z: number;
   rot: number;
-  groupId: number | null;
+  /** Shared group id (stack/group); null = ungrouped. */
+  groupId: string | null;
   /** Stored footprint in feet; null = the def's footprint. The
       garage has no resizable pieces, so this stays null in play. */
   w: number | null;
@@ -80,7 +81,7 @@ async function fetchLayout(): Promise<GarageState> {
       y: p.y,
       z: p.z ?? 0,
       rot: p.rot,
-      groupId: null,
+      groupId: p.groupId ?? null,
       w: p.w ?? null,
       d: p.d ?? null,
     })),
@@ -387,6 +388,10 @@ type OneGesture =
           cancelled copy (no-drag lift, second-finger abandon)
           pushes nothing. */
       preCopySnapshot: PlacementRow[] | null;
+      /** True once a press-and-hold on this piece fired the
+          stack/group panel: the gesture is consumed — release
+          leaves the panel open, dragging does nothing. */
+      panelHeld: boolean;
     }
   | {
       kind: "press";
@@ -424,6 +429,9 @@ type OneGesture =
       grabDY: number;
       /** The pre-spawn placements snapshot (see the plant variant). */
       preCopySnapshot: PlacementRow[] | null;
+      /** True once a press-and-hold fired the stack/group panel
+          (see the plant variant). */
+      panelHeld: boolean;
     };
 
 interface TwoGesture {
@@ -508,6 +516,46 @@ export default function Planner() {
     drawerOpenRef.current = drawerOpen;
   }, [drawerOpen]);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // ---- press-and-hold stack/group panel (Jonathan's order,
+  // 2026-12-10) --------------------------------------------------
+  // Holding a placed piece (350 ms, still) pops it, buzzes, and
+  // springs a two-icon panel (Stack / Group-or-Ungroup) in above
+  // it. Choosing one arms a tap mode: stack waits for a tap on a
+  // base piece; group toggles membership per tap until a tap on
+  // empty space finishes. The armed mode lives in a ref (gesture
+  // handlers read it mid-flight) with a tick state to re-render
+  // the member highlights.
+  const [panel, setPanelState] = useState<{
+    pieceId: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  const panelRef = useRef<{ pieceId: number; x: number; y: number } | null>(
+    null,
+  );
+  const setPanel = useCallback(
+    (next: { pieceId: number; x: number; y: number } | null) => {
+      panelRef.current = next;
+      setPanelState(next);
+    },
+    [],
+  );
+  type ArmedMode =
+    | { mode: "stack"; pieceId: number }
+    | {
+        mode: "group";
+        anchorId: number;
+        members: number[];
+        initial: number[];
+      };
+  const armedRef = useRef<ArmedMode | null>(null);
+  const [, setArmedTick] = useState(0);
+  const setArmed = useCallback((next: ArmedMode | null) => {
+    armedRef.current = next;
+    setArmedTick((t) => t + 1);
+  }, []);
+  /** The piece that just popped from a hold firing (brief scale). */
+  const [popId, setPopId] = useState<number | null>(null);
   const viewRef = useRef<View | null>(null);
   const sizeRef = useRef<{ w: number; h: number } | null>(null);
   const selectedRef = useRef<number | null>(null);
@@ -586,7 +634,7 @@ export default function Planner() {
           y: row.y,
           z: row.z,
           rot: row.rot,
-          groupId: null,
+          groupId: row.groupId,
           w: row.w,
           d: row.d,
         }),
@@ -665,17 +713,35 @@ export default function Planner() {
       // Garage3D calls this once per committed drag — a cancelled
       // drag never reaches it.
       pushHistory(snapshotPlacements());
+      // A group member carries its whole group by the same delta,
+      // preserving relative positions and elevations (the 3D drag
+      // already previewed every member that way).
+      const lead = dataRef.current.placements.find((p) => p.id === id);
+      const members =
+        lead?.groupId != null
+          ? dataRef.current.placements.filter(
+              (p) => p.groupId === lead.groupId,
+            )
+          : lead
+            ? [lead]
+            : [];
+      const dx = lead ? x - lead.x : 0;
+      const dy = lead ? y - lead.y : 0;
+      const dz = lead ? z - lead.z : 0;
       setState((s) =>
         s
           ? {
               ...s,
               placements: s.placements.map((p) =>
-                p.id === id ? { ...p, x, y, z } : p,
+                members.some((m) => m.id === p.id)
+                  ? { ...p, x: p.x + dx, y: p.y + dy, z: p.z + dz }
+                  : p,
               ),
             }
           : s,
       );
-      patchPlacement(id, { x, y, z });
+      for (const m of members)
+        patchPlacement(m.id, { x: m.x + dx, y: m.y + dy, z: m.z + dz });
     },
     [patchPlacement, pushHistory, snapshotPlacements],
   );
@@ -741,7 +807,7 @@ export default function Planner() {
           y: row.y,
           z: row.z,
           rot: row.rot,
-          groupId: null,
+          groupId: row.groupId,
           w: row.w,
           d: row.d,
         }),
@@ -786,7 +852,8 @@ export default function Planner() {
               cur.z !== row.z ||
               cur.rot !== row.rot ||
               cur.w !== row.w ||
-              cur.d !== row.d
+              cur.d !== row.d ||
+              cur.groupId !== row.groupId
             ) {
               patchPlacement(row.id, {
                 x: row.x,
@@ -795,6 +862,7 @@ export default function Planner() {
                 rot: row.rot,
                 w: row.w,
                 d: row.d,
+                groupId: row.groupId,
               });
             }
             finalRows.push({ ...row });
@@ -938,6 +1006,15 @@ export default function Planner() {
     [],
   );
 
+  /** World (feet) → canvas screen coordinates, screenToWorld's
+      inverse: where a piece sits on screen (the hold panel
+      springs in above it). */
+  const worldToScreen = useCallback((wx: number, wy: number): [number, number] => {
+    const v = viewRef.current!;
+    const [ru, rv] = rotPt(wx, WORLD_H - wy, v.rot);
+    return [v.tx + ru * v.scale, v.ty + rv * v.scale];
+  }, []);
+
   // ---- placement --------------------------------------------------
 
   /** Place a piece of the given type with its center at the world
@@ -993,6 +1070,277 @@ export default function Planner() {
     two: null,
     deselectPending: false,
   });
+
+  // ---- press-and-hold stack/group (Jonathan's order, 2026-12-10)
+  // Press and hold a placed piece — still within the 6 px tap
+  // threshold for 350 ms, the emoji-panel long-press timing — and
+  // the piece pops, the phone buzzes, and a two-icon panel springs
+  // in above it: Stack, and Group (Ungroup when already grouped).
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearHoldTimer = useCallback(() => {
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  }, []);
+  /** A tap being tracked while a stack/group mode is armed, and a
+      tap that dismissed the panel: both are consumed whole. */
+  const armedTapRef = useRef<{
+    pointerId: number;
+    plantId: number | null;
+    startX: number;
+    startY: number;
+    dead: boolean;
+  } | null>(null);
+  const dismissTapRef = useRef<number | null>(null);
+
+  const newGroupId = useCallback(
+    () =>
+      `g${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`,
+    [],
+  );
+
+  /** Given intended group-id writes, add cleanup for any touched
+      group the writes would leave with a single member (a group of
+      one is no group: its last member's id clears too). */
+  const settleGroupWrites = useCallback(
+    (
+      writes: Map<number, string | null>,
+      excludeId?: number,
+    ): Map<number, string | null> => {
+      const rows = dataRef.current.placements.filter(
+        (r) => r.id !== excludeId,
+      );
+      const touched = new Set<string>();
+      for (const [id, gid] of writes) {
+        if (gid) touched.add(gid);
+        const cur = dataRef.current.placements.find((r) => r.id === id);
+        if (cur?.groupId) touched.add(cur.groupId);
+      }
+      if (excludeId != null) {
+        const ex = dataRef.current.placements.find(
+          (r) => r.id === excludeId,
+        );
+        if (ex?.groupId) touched.add(ex.groupId);
+      }
+      const finalGid = (r: PlacementRow) =>
+        writes.has(r.id) ? writes.get(r.id)! : r.groupId;
+      const counts = new Map<string, number>();
+      for (const r of rows) {
+        const gid = finalGid(r);
+        if (gid) counts.set(gid, (counts.get(gid) ?? 0) + 1);
+      }
+      for (const r of rows) {
+        const gid = finalGid(r);
+        if (gid && touched.has(gid) && counts.get(gid) === 1)
+          writes.set(r.id, null);
+      }
+      return writes;
+    },
+    [],
+  );
+
+  /** Write group ids locally and through the PATCH endpoint. */
+  const applyGroupWrites = useCallback(
+    (writes: Map<number, string | null>) => {
+      if (writes.size === 0) return;
+      setState((st) =>
+        st
+          ? {
+              ...st,
+              placements: st.placements.map((r) =>
+                writes.has(r.id)
+                  ? { ...r, groupId: writes.get(r.id)! }
+                  : r,
+              ),
+            }
+          : st,
+      );
+      for (const [id, gid] of writes) patchPlacement(id, { groupId: gid });
+    },
+    [patchPlacement],
+  );
+
+  /** Arm the 350 ms hold on a press/plant gesture. Moving past
+      the tap threshold, ending, or abandoning cancels it (the
+      ordinary drag/pan proceeds); firing consumes the gesture. */
+  const armHold = useCallback(
+    (g: Extract<OneGesture, { kind: "plant" | "press" }>) => {
+      clearHoldTimer();
+      holdTimerRef.current = setTimeout(() => {
+        holdTimerRef.current = null;
+        if (session.current.one !== g || g.moved || g.copying) return;
+        const piece = dataRef.current.placements.find(
+          (q) => q.id === g.plantId,
+        );
+        if (!piece) return;
+        g.panelHeld = true;
+        try {
+          navigator.vibrate?.(15);
+        } catch {
+          // No vibration on this device — the pop still cues it.
+        }
+        setPopId(piece.id);
+        setTimeout(
+          () => setPopId((cur) => (cur === piece.id ? null : cur)),
+          240,
+        );
+        const [sx, sy] = worldToScreen(piece.x, piece.y);
+        const w = sizeRef.current?.w ?? sx * 2;
+        setPanel({
+          pieceId: piece.id,
+          x: Math.min(Math.max(sx, 60), Math.max(60, w - 60)),
+          y: Math.max(64, sy - 16),
+        });
+      }, 350);
+    },
+    [clearHoldTimer, worldToScreen, setPanel],
+  );
+
+  const armStack = useCallback(
+    (pieceId: number) => {
+      setPanel(null);
+      setSelectedId(pieceId);
+      setArmed({ mode: "stack", pieceId });
+    },
+    [setPanel, setArmed],
+  );
+
+  const armGroup = useCallback(
+    (anchorId: number) => {
+      const rows = dataRef.current.placements;
+      const anchor = rows.find((r) => r.id === anchorId);
+      const members = anchor?.groupId
+        ? rows.filter((r) => r.groupId === anchor.groupId).map((r) => r.id)
+        : [anchorId];
+      setPanel(null);
+      setArmed({ mode: "group", anchorId, members, initial: [...members] });
+    },
+    [setPanel, setArmed],
+  );
+
+  const ungroupPiece = useCallback(
+    (pieceId: number) => {
+      const piece = dataRef.current.placements.find(
+        (r) => r.id === pieceId,
+      );
+      setPanel(null);
+      if (!piece?.groupId) return;
+      pushHistory(snapshotPlacements());
+      applyGroupWrites(
+        settleGroupWrites(new Map([[pieceId, null]])),
+      );
+    },
+    [setPanel, pushHistory, snapshotPlacements, applyGroupWrites, settleGroupWrites],
+  );
+
+  /** A tap while stack/group is armed. Stack: a tap on a different
+      piece makes it the base — the stacking piece moves to its
+      exact x/y, sits on top of it (z = base z + base height), and
+      both share a group. Group: taps toggle membership; a tap on
+      empty space finishes and writes the result. */
+  const handleArmedTap = useCallback(
+    (plantId: number | null) => {
+      const armed = armedRef.current;
+      if (!armed) return;
+      const rows = dataRef.current.placements;
+      if (armed.mode === "stack") {
+        if (plantId == null || plantId === armed.pieceId) {
+          setArmed(null);
+          return;
+        }
+        const stack = rows.find((r) => r.id === armed.pieceId);
+        const base = rows.find((r) => r.id === plantId);
+        setArmed(null);
+        if (!stack || !base) return;
+        const gid = base.groupId ?? newGroupId();
+        const nz = base.z + defOf(base.plantType).h;
+        pushHistory(snapshotPlacements());
+        const writes = settleGroupWrites(
+          new Map<number, string | null>([
+            [stack.id, gid],
+            [base.id, gid],
+          ]),
+        );
+        const stackGid = writes.get(stack.id) ?? gid;
+        setState((st) =>
+          st
+            ? {
+                ...st,
+                placements: st.placements.map((r) =>
+                  r.id === stack.id
+                    ? { ...r, x: base.x, y: base.y, z: nz, groupId: stackGid }
+                    : writes.has(r.id)
+                      ? { ...r, groupId: writes.get(r.id)! }
+                      : r,
+                ),
+              }
+            : st,
+        );
+        patchPlacement(stack.id, {
+          x: base.x,
+          y: base.y,
+          z: nz,
+          groupId: stackGid,
+        });
+        for (const [id, g2] of writes) {
+          if (id !== stack.id) patchPlacement(id, { groupId: g2 });
+        }
+        return;
+      }
+      // Group mode.
+      if (plantId != null) {
+        const members = armed.members.includes(plantId)
+          ? armed.members.filter((id) => id !== plantId)
+          : [...armed.members, plantId];
+        setArmed({ ...armed, members });
+        return;
+      }
+      setArmed(null);
+      const final = armed.members;
+      const initial = armed.initial;
+      const same =
+        final.length === initial.length &&
+        final.every((id) => initial.includes(id));
+      if (same) return;
+      const writes = new Map<number, string | null>();
+      if (final.length < 2) {
+        for (const id of new Set([...initial, ...final]))
+          writes.set(id, null);
+      } else {
+        const anchor = rows.find((r) => r.id === armed.anchorId);
+        const gid =
+          (anchor && final.includes(anchor.id) ? anchor.groupId : null) ??
+          final
+            .map((id) => rows.find((r) => r.id === id)?.groupId)
+            .find((g2) => g2 != null) ??
+          newGroupId();
+        for (const id of final) writes.set(id, gid);
+        for (const id of initial)
+          if (!final.includes(id)) writes.set(id, null);
+      }
+      const settled = settleGroupWrites(writes);
+      // Drop writes that change nothing; if none remain, the
+      // session changed nothing and earns no history entry.
+      for (const [id, gid] of [...settled]) {
+        const cur = rows.find((r) => r.id === id);
+        if (cur && cur.groupId === gid) settled.delete(id);
+      }
+      if (settled.size === 0) return;
+      pushHistory(snapshotPlacements());
+      applyGroupWrites(settled);
+    },
+    [
+      setArmed,
+      newGroupId,
+      defOf,
+      pushHistory,
+      snapshotPlacements,
+      settleGroupWrites,
+      patchPlacement,
+      applyGroupWrites,
+    ],
+  );
 
   /** The copy's CURRENT row for a copy gesture: placeAt returns
       addMutation's optimistic temp id, which is swapped for the
@@ -1142,7 +1490,16 @@ export default function Planner() {
             kind: "plant",
             id: pointerId,
             plantId,
-            members: [{ id: p.id, x: t.x, y: t.y, rot: t.rot }],
+            // The lead piece plus its whole group: a group drag
+            // moves every member by the same delta.
+            members: [
+              { id: p.id, x: t.x, y: t.y, rot: t.rot },
+              ...(p.groupId
+                ? dataRef.current.placements
+                    .filter((q) => q.groupId === p.groupId && q.id !== p.id)
+                    .map((q) => ({ id: q.id, x: q.x, y: q.y, rot: q.rot }))
+                : []),
+            ],
             grabDX: wx - t.x,
             grabDY: wy - t.y,
             startX: sx,
@@ -1153,11 +1510,14 @@ export default function Planner() {
             copyId: null,
             knownIds: null,
             preCopySnapshot: null,
+            panelHeld: false,
           };
           s.one = g;
           if (copying) {
             tapSeqRef.current = null;
             driveCopyDrag(g, sx, sy);
+          } else {
+            armHold(g);
           }
         } else {
           const g: OneGesture = {
@@ -1176,11 +1536,14 @@ export default function Planner() {
             grabDX: 0,
             grabDY: 0,
             preCopySnapshot: null,
+            panelHeld: false,
           };
           s.one = g;
           if (copying) {
             tapSeqRef.current = null;
             driveCopyDrag(g, sx, sy);
+          } else {
+            armHold(g);
           }
         }
       } else {
@@ -1199,7 +1562,7 @@ export default function Planner() {
       }
       setGesturing(true);
     },
-    [screenToWorld, live, driveCopyDrag],
+    [screenToWorld, live, driveCopyDrag, armHold],
   );
 
   const beginTwoPointer = useCallback(() => {
@@ -1251,6 +1614,11 @@ export default function Planner() {
   const finishOnePointer = useCallback(
     (g: OneGesture) => {
       const s = session.current;
+      clearHoldTimer();
+      // A hold that fired the panel consumed this gesture: release
+      // leaves the panel open and resolves as nothing — no focus,
+      // no deselect, no tap-sequence entry.
+      if ((g.kind === "plant" || g.kind === "press") && g.panelHeld) return;
       // Tap-sequence bookkeeping for the triple-tap copy trigger:
       // a gesture on a piece that finishes without having moved is
       // a completed tap and extends the piece's sequence; a
@@ -1303,7 +1671,39 @@ export default function Planner() {
           // The live drag only wrote transforms, so the placements
           // state is still the pre-drag state: hold it for undo.
           pushHistory(snapshotPlacements());
-          moveMutation(lead.id, nx, ny, cur.rot);
+          if (g.members.length > 1) {
+            // Group settle: the lead snapped/flushed exactly as a
+            // lone piece does; every member takes the same delta.
+            const dx = nx - lead.x;
+            const dy = ny - lead.y;
+            const starts = new Map(g.members.map((m) => [m.id, m]));
+            setState((st) =>
+              st
+                ? {
+                    ...st,
+                    placements: st.placements.map((r) => {
+                      const m = starts.get(r.id);
+                      return m
+                        ? {
+                            ...r,
+                            x: m.x + dx,
+                            y: m.y + dy,
+                            rot: r.id === lead.id ? cur.rot : r.rot,
+                          }
+                        : r;
+                    }),
+                  }
+                : st,
+            );
+            for (const m of g.members)
+              patchPlacement(m.id, {
+                x: m.x + dx,
+                y: m.y + dy,
+                rot: m.id === lead.id ? cur.rot : m.rot,
+              });
+          } else {
+            moveMutation(lead.id, nx, ny, cur.rot);
+          }
         }
       }
       if ((g.kind === "plant" || g.kind === "press") && g.copying) {
@@ -1356,6 +1756,8 @@ export default function Planner() {
       defOf,
       pushHistory,
       snapshotPlacements,
+      clearHoldTimer,
+      patchPlacement,
     ],
   );
 
@@ -1363,6 +1765,7 @@ export default function Planner() {
       the pointer set emptying unexpectedly): revert an unsettled
       drag to the server values; never save. */
   const abandonOnePointer = useCallback(() => {
+    clearHoldTimer();
     const s = session.current;
     const g = s.one;
     if (
@@ -1388,9 +1791,10 @@ export default function Planner() {
     s.deselectPending = false;
     setLive(new Map());
     if (s.pointers.size === 0) setGesturing(false);
-  }, [applyDomTransform, resolveCopyRow, removeMutation]);
+  }, [applyDomTransform, resolveCopyRow, removeMutation, clearHoldTimer]);
 
   const teardownSession = useCallback(() => {
+    clearHoldTimer();
     const s = session.current;
     s.one = null;
     s.two = null;
@@ -1399,7 +1803,7 @@ export default function Planner() {
     clearDomTransforms();
     setLive(new Map());
     setGesturing(false);
-  }, [clearDomTransforms]);
+  }, [clearDomTransforms, clearHoldTimer]);
 
   /** Pointerdown somewhere inside the canvas. The pressed piece,
       if any, is resolved from the event itself, the yard's way —
@@ -1417,6 +1821,30 @@ export default function Planner() {
       const plantId = plantEl
         ? Number(plantEl.getAttribute("data-plant-id"))
         : null;
+      // The hold panel is open: a tap anywhere else dismisses it
+      // and is consumed whole.
+      if (panelRef.current) {
+        setPanel(null);
+        dismissTapRef.current = e.pointerId;
+        (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+        return;
+      }
+      if (dismissTapRef.current != null) return;
+      // Stack/group armed: taps drive the armed mode, never focus
+      // or pan.
+      if (armedRef.current) {
+        if (!armedTapRef.current) {
+          armedTapRef.current = {
+            pointerId: e.pointerId,
+            plantId,
+            startX: sx,
+            startY: sy,
+            dead: false,
+          };
+          (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+        }
+        return;
+      }
       const s = session.current;
       (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
       s.pointers.set(e.pointerId, { x: sx, y: sy });
@@ -1434,7 +1862,7 @@ export default function Planner() {
       if (s.pointers.size > 2) return;
       beginOnePointer(e.pointerId, sx, sy, plantId);
     },
-    [viewMode, localPoint, abandonOnePointer, beginTwoPointer, beginOnePointer],
+    [viewMode, localPoint, abandonOnePointer, beginTwoPointer, beginOnePointer, setPanel],
   );
 
   const moveTwoPointer = useCallback(
@@ -1523,7 +1951,13 @@ export default function Planner() {
       const travel = Math.hypot(sx - g.startX, sy - g.startY);
       if (!g.moved && travel > 6) {
         g.moved = true;
+        // Travel cancels a pending hold: the ordinary drag/pan
+        // proceeds exactly as it always has.
+        clearHoldTimer();
       }
+      // A hold that fired consumed the gesture: dragging after it
+      // does nothing.
+      if ((g.kind === "plant" || g.kind === "press") && g.panelHeld) return;
       if (
         g.kind === "pan" ||
         (g.kind === "press" && g.moved && !g.copying)
@@ -1567,25 +2001,54 @@ export default function Planner() {
           y: wy - g.grabDY,
           rot: lead.rot,
         };
-        const p = dataRef.current.placements.find((q) => q.id === lead.id);
-        if (p) applyDomTransform(p, t);
-        setLive(new Map([[lead.id, t]]));
+        // The whole group previews the lead's delta.
+        const dx = t.x - lead.x;
+        const dy = t.y - lead.y;
+        const next = new Map<number, Transform>();
+        for (const m of g.members) {
+          const mt: Transform = {
+            x: m.x + dx,
+            y: m.y + dy,
+            rot: m.id === lead.id ? t.rot : m.rot,
+          };
+          next.set(m.id, mt);
+          const row = dataRef.current.placements.find((q) => q.id === m.id);
+          if (row) applyDomTransform(row, mt);
+        }
+        setLive(next);
       }
     },
-    [localPoint, screenToWorld, applyDomTransform, driveCopyDrag],
+    [localPoint, screenToWorld, applyDomTransform, driveCopyDrag, clearHoldTimer],
   );
 
   const handleCanvasMove = useCallback(
     (e: ReactPointerEvent) => {
+      if (dismissTapRef.current === e.pointerId) return;
+      const at = armedTapRef.current;
+      if (at && at.pointerId === e.pointerId) {
+        const [sx, sy] = localPoint(e);
+        if (Math.hypot(sx - at.startX, sy - at.startY) > 6) at.dead = true;
+        return;
+      }
       const s = session.current;
       if (s.mode === "two") moveTwoPointer(e);
       else if (s.mode === "one") moveOnePointer(e);
     },
-    [moveTwoPointer, moveOnePointer],
+    [moveTwoPointer, moveOnePointer, localPoint],
   );
 
   const handleCanvasUp = useCallback(
     (e: ReactPointerEvent, cancelled: boolean) => {
+      if (dismissTapRef.current === e.pointerId) {
+        dismissTapRef.current = null;
+        return;
+      }
+      const at = armedTapRef.current;
+      if (at && at.pointerId === e.pointerId) {
+        armedTapRef.current = null;
+        if (!cancelled && !at.dead) handleArmedTap(at.plantId);
+        return;
+      }
       const s = session.current;
       const wasTracked = s.pointers.delete(e.pointerId);
       if (!wasTracked && s.mode === "idle") return;
@@ -1614,7 +2077,7 @@ export default function Planner() {
         if (s.pointers.size === 0) teardownSession();
       }
     },
-    [finishTwoPointer, finishOnePointer, abandonOnePointer, teardownSession],
+    [finishTwoPointer, finishOnePointer, abandonOnePointer, teardownSession, handleArmedTap],
   );
 
   // Mouse wheel zoom (the desktop half of "scroll up = in, down =
@@ -1655,9 +2118,24 @@ export default function Planner() {
     if (selectedId == null) return;
     // A committed change: hold the pre-remove state for undo.
     pushHistory(snapshotPlacements());
+    // Removing a group member removes only it; if its group is
+    // left with one member, that member's group id clears as part
+    // of the same action.
+    const row = dataRef.current.placements.find((r) => r.id === selectedId);
+    const writes = row?.groupId
+      ? settleGroupWrites(new Map(), selectedId)
+      : new Map<number, string | null>();
     removeMutation(selectedId);
+    if (writes.size > 0) applyGroupWrites(writes);
     setSelectedId(null);
-  }, [selectedId, removeMutation, pushHistory, snapshotPlacements]);
+  }, [
+    selectedId,
+    removeMutation,
+    pushHistory,
+    snapshotPlacements,
+    settleGroupWrites,
+    applyGroupWrites,
+  ]);
 
   // ---- drawer tile drag-out (the yard planner's pattern) ---------
   // A tile press records ONLY the press (no capture, no
@@ -2133,7 +2611,13 @@ export default function Planner() {
                     {placements.map((p) => {
                       const def = defOf(p.plantType);
                       const t = liveOf(p);
-                      const isSel = p.id === selectedId;
+                      const armedNow = armedRef.current;
+                      const isSel =
+                        p.id === selectedId ||
+                        (armedNow?.mode === "stack" &&
+                          armedNow.pieceId === p.id) ||
+                        (armedNow?.mode === "group" &&
+                          armedNow.members.includes(p.id));
                       const w = p.w ?? def.w;
                       const d = p.d ?? def.d;
                       const hw = w / 2;
@@ -2148,7 +2632,9 @@ export default function Planner() {
                           data-plant-id={p.id}
                           transform={`translate(${t.x} ${
                             WORLD_H - t.y
-                          }) rotate(${t.rot})`}
+                          }) rotate(${t.rot})${
+                            p.id === popId ? " scale(1.08)" : ""
+                          }`}
                           style={{
                             cursor: gesturing ? "grabbing" : "grab",
                           }}
@@ -2202,6 +2688,71 @@ export default function Planner() {
               </svg>
             ) : null}
           </div>
+          {panel &&
+            (() => {
+              const piece = placements.find((q) => q.id === panel.pieceId);
+              if (!piece) return null;
+              const grouped = piece.groupId != null;
+              const btnStyle = {
+                width: 44,
+                height: 44,
+                borderRadius: 5,
+                background: "rgba(255,255,255,0.08)",
+                color: "#f2ecd9",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              } as const;
+              return (
+                <div
+                  className="absolute z-[45] flex"
+                  style={{
+                    left: panel.x,
+                    top: panel.y,
+                    background: "rgba(0,0,0,0.85)",
+                    borderRadius: 5,
+                    border: "1px solid rgba(255,255,255,0.18)",
+                    padding: 6,
+                    gap: 6,
+                    transform: "translate(-50%, -100%)",
+                    animation:
+                      "holdPanelIn 220ms cubic-bezier(.2,1.6,.4,1)",
+                  }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <style>
+                    {`@keyframes holdPanelIn{from{transform:translate(-50%,-100%) scale(.6);opacity:0}60%{transform:translate(-50%,-100%) scale(1.08);opacity:1}to{transform:translate(-50%,-100%) scale(1);opacity:1}}`}
+                  </style>
+                  <button
+                    type="button"
+                    aria-label="Stack"
+                    title="Stack"
+                    onClick={() => armStack(piece.id)}
+                    style={btnStyle}
+                  >
+                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M12 3 21 8l-9 5-9-5 9-5Z" />
+                      <path d="m3 13 9 5 9-5" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={grouped ? "Ungroup" : "Group"}
+                    title={grouped ? "Ungroup" : "Group"}
+                    onClick={() =>
+                      grouped ? ungroupPiece(piece.id) : armGroup(piece.id)
+                    }
+                    style={btnStyle}
+                  >
+                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1.7 1.7" />
+                      <path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1.7-1.7" />
+                      {grouped && <path d="M4 4l16 16" />}
+                    </svg>
+                  </button>
+                </div>
+              );
+            })()}
         </div>
       )}
 

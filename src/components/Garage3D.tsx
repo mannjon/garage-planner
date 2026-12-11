@@ -40,6 +40,8 @@ interface PlacedLike {
   /** Elevation above the floor in feet (the up/down axis). */
   z: number;
   rot: number;
+  /** Shared group id (stack/group); null = ungrouped. */
+  groupId: string | null;
   w: number | null;
   d: number | null;
 }
@@ -620,6 +622,9 @@ export function Garage3D({
       startClientX: number;
       startClientY: number;
       floorStart: { x: number; z: number } | null;
+      /** Every group member's start position (just the piece itself
+          when ungrouped): the drag previews the same delta on all. */
+      members: Array<{ id: number; startX: number; startY: number; startZ: number }>;
       liveX: number;
       liveY: number;
       liveZ: number;
@@ -669,10 +674,12 @@ export function Garage3D({
 
     const restoreAxisDrag = () => {
       if (!axisDrag) return;
-      const g = pieceGroups.get(axisDrag.id);
-      if (g) {
-        const [tx, tz] = toThree(axisDrag.startX, axisDrag.startY);
-        g.position.set(tx, axisDrag.startZ, tz);
+      for (const m of axisDrag.members) {
+        const g = pieceGroups.get(m.id);
+        if (g) {
+          const [tx, tz] = toThree(m.startX, m.startY);
+          g.position.set(tx, m.startZ, tz);
+        }
       }
       positionSelVisual(axisDrag.startX, axisDrag.startY, axisDrag.startZ);
       dirty = true;
@@ -694,6 +701,10 @@ export function Garage3D({
         startClientX: pressCand.startX,
         startClientY: pressCand.startY,
         floorStart: rayToFloor(pressCand.startX, pressCand.startY),
+        members: (p.groupId
+          ? propsRef.current.placements.filter((q) => q.groupId === p.groupId)
+          : [p]
+        ).map((q) => ({ id: q.id, startX: q.x, startY: q.y, startZ: q.z })),
         liveX: p.x,
         liveY: p.y,
         liveZ: p.z,
@@ -750,10 +761,16 @@ export function Garage3D({
       ad.liveX = nx;
       ad.liveY = ny;
       ad.liveZ = nz;
-      const g = pieceGroups.get(ad.id);
-      if (g) {
-        const [tx, tz] = toThree(nx, ny);
-        g.position.set(tx, nz, tz);
+      // The whole group previews the same delta as the lead piece.
+      const dx = nx - ad.startX;
+      const dy = ny - ad.startY;
+      const dz = nz - ad.startZ;
+      for (const m of ad.members) {
+        const g = pieceGroups.get(m.id);
+        if (g) {
+          const [tx, tz] = toThree(m.startX + dx, m.startY + dy);
+          g.position.set(tx, m.startZ + dz, tz);
+        }
       }
       positionSelVisual(nx, ny, nz);
       dirty = true;
@@ -894,11 +911,14 @@ export function Garage3D({
       pointers.delete(e.pointerId);
       if (wasAxisDrag) {
         if (e.type === "pointercancel") {
-          // A cancelled drag never happened: the piece goes back.
-          const g = pieceGroups.get(wasAxisDrag.id);
-          if (g) {
-            const [tx, tz] = toThree(wasAxisDrag.startX, wasAxisDrag.startY);
-            g.position.set(tx, wasAxisDrag.startZ, tz);
+          // A cancelled drag never happened: the piece (and its
+          // whole group) goes back.
+          for (const m of wasAxisDrag.members) {
+            const g = pieceGroups.get(m.id);
+            if (g) {
+              const [tx, tz] = toThree(m.startX, m.startY);
+              g.position.set(tx, m.startZ, tz);
+            }
           }
           positionSelVisual(
             wasAxisDrag.startX,
