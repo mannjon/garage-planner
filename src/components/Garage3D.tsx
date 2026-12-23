@@ -111,24 +111,31 @@ function buildPiece(def: ComponentDef): THREE.Group {
     }
     case "angledBin": {
       // Side profile: tall back, sloping mouth down to a front lip.
+      // A pre-stacked piece repeats the single bin per level.
+      const levels = def.stackCount ?? 1;
+      const lh = h / levels;
       const shape = new THREE.Shape();
       shape.moveTo(-d / 2, 0);
       shape.lineTo(d / 2, 0);
-      shape.lineTo(d / 2, h);
-      shape.lineTo(-d / 2 + 0.06, h * 0.52);
+      shape.lineTo(d / 2, lh);
+      shape.lineTo(-d / 2 + 0.06, lh * 0.52);
       shape.closePath();
       const geo = new THREE.ExtrudeGeometry(shape, {
         depth: w,
         bevelEnabled: false,
       });
-      const m = new THREE.Mesh(geo, mat(0x1b1b1f, { roughness: 0.65 }));
-      m.castShadow = true;
-      m.receiveShadow = true;
-      // Extrude runs +Z from the shape plane; rotate so the profile
-      // lies in the depth plane and the width spans X.
-      m.rotation.y = Math.PI / 2;
-      m.position.x = w / 2;
-      g.add(m);
+      const material = mat(0x1b1b1f, { roughness: 0.65 });
+      for (let i = 0; i < levels; i++) {
+        const m = new THREE.Mesh(geo, material);
+        m.castShadow = true;
+        m.receiveShadow = true;
+        // Extrude runs +Z from the shape plane; rotate so the profile
+        // lies in the depth plane and the width spans X.
+        m.rotation.y = Math.PI / 2;
+        m.position.x = w / 2;
+        m.position.y = i * lh;
+        g.add(m);
+      }
       break;
     }
     case "workbench": {

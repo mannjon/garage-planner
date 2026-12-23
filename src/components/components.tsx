@@ -1,8 +1,9 @@
 // ---------------------------------------------------------------------------
 // The garage component catalog — replaces the Yard Planner's plants.tsx
 // in the same role: the defs the drawer renders, the plan draws, and
-// the 3D view builds. The list is exactly Jonathan's seven pieces at
-// his stated sizes (photo estimates, for him to correct) — nothing
+// the 3D view builds. The list is exactly Jonathan's pieces at his
+// stated sizes (photo estimates, for him to correct) — his seven,
+// plus the 4-high and 5-high angled-bin stacks he ordered — nothing
 // else.
 // ---------------------------------------------------------------------------
 
@@ -23,6 +24,9 @@ export interface ComponentDef {
   /** Height in feet. */
   h: number;
   kind: ComponentKind;
+  /** For a pre-stacked piece: how many single bins tall it is.
+      Absent = a single piece. */
+  stackCount?: number;
   /** Plan fill / outline colors. */
   fill: string;
   ring: string;
@@ -94,6 +98,28 @@ export const COMPONENTS: ComponentDef[] = [
     dims: "16″ × 11″ · H 9″",
   },
   {
+    type: "Stackable Angled Open Bin ×4",
+    w: 16 * IN,
+    d: 11 * IN,
+    h: 36 * IN,
+    kind: "angledBin",
+    stackCount: 4,
+    fill: "rgba(24,24,28,0.88)",
+    ring: "#8f8f96",
+    dims: "16″ × 11″ · H 36″",
+  },
+  {
+    type: "Stackable Angled Open Bin ×5",
+    w: 16 * IN,
+    d: 11 * IN,
+    h: 45 * IN,
+    kind: "angledBin",
+    stackCount: 5,
+    fill: "rgba(24,24,28,0.88)",
+    ring: "#8f8f96",
+    dims: "16″ × 11″ · H 45″",
+  },
+  {
     type: "Workbench",
     w: 60 * IN,
     d: 24 * IN,
@@ -108,8 +134,8 @@ export const COMPONENTS: ComponentDef[] = [
 const BY_TYPE = new Map(COMPONENTS.map((c) => [c.type, c]));
 
 /** The def for a placement type: a catalog piece, else a plain
-    fallback box (the API only accepts the seven catalog types, so
-    the fallback should never be seen). */
+    fallback box (the API only accepts the catalog types, so the
+    fallback should never be seen). */
 export function componentByType(type: string): ComponentDef {
   return (
     BY_TYPE.get(type) ?? {
@@ -136,9 +162,12 @@ export function componentByType(type: string): ComponentDef {
 export function ComponentGlyph({
   kind,
   strokeWidth = 1.5,
+  stackCount,
 }: {
   kind: ComponentKind;
   strokeWidth?: number;
+  /** Pre-stacked piece: draw the front repeated this many times. */
+  stackCount?: number;
 }) {
   const sw = strokeWidth;
   switch (kind) {
@@ -165,7 +194,27 @@ export function ComponentGlyph({
           <path d="M9 8.5v3M15 8.5v3" strokeWidth={sw * 0.8} />
         </g>
       );
-    case "angledBin":
+    case "angledBin": {
+      if (stackCount && stackCount > 1) {
+        // The single bin's front profile repeated per level, so the
+        // tile reads as a stack of bins.
+        const lh = 20 / stackCount;
+        return (
+          <g fill="none" stroke="currentColor" strokeWidth={sw * 0.85} strokeLinecap="round" strokeLinejoin="round">
+            {Array.from({ length: stackCount }, (_, i) => {
+              const t = 2 + i * lh;
+              const b = t + lh;
+              return (
+                <g key={i}>
+                  <path d={`M5 ${t}v${lh}h14v${-lh * 0.56}`} />
+                  <path d={`M5 ${t + lh * 0.31} L19 ${t + lh * 0.59}`} />
+                  <path d={`M5 ${b}h14`} strokeWidth={sw} />
+                </g>
+              );
+            })}
+          </g>
+        );
+      }
       return (
         <g fill="none" stroke="currentColor" strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round">
           <path d="M5 4v16h14v-9" />
@@ -173,6 +222,7 @@ export function ComponentGlyph({
           <path d="M5 20h14" strokeWidth={sw + 0.5} />
         </g>
       );
+    }
     case "workbench":
       return (
         <g fill="none" stroke="currentColor" strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round">
@@ -199,11 +249,13 @@ export function ComponentIcon({
   size = 30,
   color = "#f2ecd9",
   strokeWidth = 1.5,
+  stackCount,
 }: {
   kind: ComponentKind;
   size?: number;
   color?: string;
   strokeWidth?: number;
+  stackCount?: number;
 }) {
   return (
     <svg
@@ -213,7 +265,7 @@ export function ComponentIcon({
       style={{ color, display: "block" }}
       aria-hidden="true"
     >
-      <ComponentGlyph kind={kind} strokeWidth={strokeWidth} />
+      <ComponentGlyph kind={kind} strokeWidth={strokeWidth} stackCount={stackCount} />
     </svg>
   );
 }

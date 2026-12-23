@@ -2334,7 +2334,12 @@ export default function Planner() {
           className="flex flex-col items-center"
           style={{ pointerEvents: "none" }}
         >
-          <ComponentIcon kind={def.kind} size={30} color="#f2ecd9" />
+          <ComponentIcon
+            kind={def.kind}
+            size={30}
+            color="#f2ecd9"
+            stackCount={def.stackCount}
+          />
           <span
             style={{
               fontSize: 10,
@@ -2665,8 +2670,25 @@ export default function Planner() {
                             <ComponentGlyph
                               kind={def.kind}
                               strokeWidth={1.4}
+                              stackCount={def.stackCount}
                             />
                           </g>
+                          {def.stackCount && (
+                            <text
+                              x={hw - 0.06}
+                              y={hh - 0.07}
+                              textAnchor="end"
+                              fontSize={0.34}
+                              fontWeight={700}
+                              fill="#f4efdd"
+                              stroke="rgba(10,10,12,0.85)"
+                              strokeWidth={0.05}
+                              paintOrder="stroke"
+                              style={{ pointerEvents: "none" }}
+                            >
+                              {`×${def.stackCount}`}
+                            </text>
+                          )}
                           {isSel && (
                             <rect
                               x={-hw - 0.14}
@@ -2867,6 +2889,7 @@ export default function Planner() {
             kind={defOf(ghost.type).kind}
             size={30}
             color="#f2ecd9"
+            stackCount={defOf(ghost.type).stackCount}
           />
           <span
             style={{
