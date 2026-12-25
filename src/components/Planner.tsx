@@ -2660,19 +2660,40 @@ export default function Planner() {
                             stroke={isSel ? "#ffd98a" : def.ring}
                             strokeWidth={isSel ? 0.07 : 0.035}
                           />
-                          <g
-                            transform={`translate(${-hw} ${-hh}) scale(${
-                              w / 24
-                            } ${d / 24})`}
-                            color="#f4efdd"
-                            opacity={0.9}
-                          >
-                            <ComponentGlyph
-                              kind={def.kind}
-                              strokeWidth={1.4}
-                              stackCount={def.stackCount}
-                            />
-                          </g>
+                          {def.kind === "bench" ? (
+                            /* Plan face: seat with the back strip along
+                               the rear edge. */
+                            <g stroke="#f4efdd" opacity={0.9}>
+                              <rect
+                                x={-hw}
+                                y={-hh}
+                                width={w}
+                                height={d * 0.24}
+                                fill="rgba(120,78,38,0.55)"
+                                strokeWidth={0.03}
+                              />
+                              <path
+                                d={`M${-hw} ${-hh + d * 0.24}h${w}`}
+                                strokeWidth={0.035}
+                              />
+                            </g>
+                          ) : def.kind === "drawerTable" ? null : (
+                            /* The side table's plan face is its plain
+                               wood top — no glyph. */
+                            <g
+                              transform={`translate(${-hw} ${-hh}) scale(${
+                                w / 24
+                              } ${d / 24})`}
+                              color="#f4efdd"
+                              opacity={0.9}
+                            >
+                              <ComponentGlyph
+                                kind={def.kind}
+                                strokeWidth={1.4}
+                                stackCount={def.stackCount}
+                              />
+                            </g>
+                          )}
                           {def.stackCount && (
                             <text
                               x={hw - 0.06}

@@ -4,8 +4,9 @@
 // the placements API validates the `type` of a new placement against
 // COMPONENT_MAP.
 // The yard's plant/terrain/wire lists are gone: the component list is
-// exactly Jonathan's garage pieces (his seven, plus the 4-high and
-// 5-high angled-bin stacks he ordered), nothing else.
+// exactly Jonathan's garage pieces (his seven, the 4-high and 5-high
+// angled-bin stacks, and the six pieces from his 2026-12-24 photos),
+// nothing else.
 // ---------------------------------------------------------------------------
 
 export interface Placement {
@@ -39,6 +40,12 @@ export const COMPONENT_TYPES = [
   "Stackable Angled Open Bin ×4",
   "Stackable Angled Open Bin ×5",
   "Workbench",
+  "2-Drawer Wooden Side Table",
+  "Multi-Position Ladder",
+  "Step Ladder",
+  "Wooden Bench",
+  "Closet Cubby",
+  "Wooden Hook Rack",
 ] as const;
 
 export const COMPONENT_MAP: Record<string, { type: string }> =

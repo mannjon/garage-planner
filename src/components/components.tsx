@@ -3,8 +3,8 @@
 // in the same role: the defs the drawer renders, the plan draws, and
 // the 3D view builds. The list is exactly Jonathan's pieces at his
 // stated sizes (photo estimates, for him to correct) — his seven,
-// plus the 4-high and 5-high angled-bin stacks he ordered — nothing
-// else.
+// the 4-high and 5-high angled-bin stacks, and the six pieces from
+// his 2026-12-24 photos — nothing else.
 // ---------------------------------------------------------------------------
 
 export type ComponentKind =
@@ -13,6 +13,12 @@ export type ComponentKind =
   | "bin"
   | "angledBin"
   | "workbench"
+  | "drawerTable"
+  | "ladderMulti"
+  | "ladderStep"
+  | "bench"
+  | "closetCubby"
+  | "hookRack"
   | "fallback";
 
 export interface ComponentDef {
@@ -129,6 +135,66 @@ export const COMPONENTS: ComponentDef[] = [
     ring: "#d8b078",
     dims: "60″ × 24″ · H 36″",
   },
+  {
+    type: "2-Drawer Wooden Side Table",
+    w: 24 * IN,
+    d: 16 * IN,
+    h: 24 * IN,
+    kind: "drawerTable",
+    fill: "rgba(166,116,64,0.8)",
+    ring: "#e0bc85",
+    dims: "24″ × 16″ · H 24″",
+  },
+  {
+    type: "Multi-Position Ladder",
+    w: 24 * IN,
+    d: 12 * IN,
+    h: 66 * IN,
+    kind: "ladderMulti",
+    fill: "rgba(190,195,200,0.55)",
+    ring: "#e8ebee",
+    dims: "24″ × 12″ · H 66″",
+  },
+  {
+    type: "Step Ladder",
+    w: 18 * IN,
+    d: 24 * IN,
+    h: 44 * IN,
+    kind: "ladderStep",
+    fill: "rgba(140,145,150,0.6)",
+    ring: "#cfd3d8",
+    dims: "18″ × 24″ · H 44″",
+  },
+  {
+    type: "Wooden Bench",
+    w: 42 * IN,
+    d: 16 * IN,
+    h: 36 * IN,
+    kind: "bench",
+    fill: "rgba(190,140,80,0.75)",
+    ring: "#e8c898",
+    dims: "42″ × 16″ · H 36″",
+  },
+  {
+    type: "Closet Cubby",
+    w: 24 * IN,
+    d: 16 * IN,
+    h: 72 * IN,
+    kind: "closetCubby",
+    fill: "rgba(240,240,242,0.85)",
+    ring: "#b9bcc2",
+    dims: "24″ × 16″ · H 72″",
+  },
+  {
+    type: "Wooden Hook Rack",
+    w: 36 * IN,
+    d: 4 * IN,
+    h: 6 * IN,
+    kind: "hookRack",
+    fill: "rgba(170,120,70,0.85)",
+    ring: "#e0bc85",
+    dims: "36″ × 4″ · H 6″",
+  },
 ];
 
 const BY_TYPE = new Map(COMPONENTS.map((c) => [c.type, c]));
@@ -230,6 +296,56 @@ export function ComponentGlyph({
           <path d="M5 6v14M19 6v14" />
           <rect x="9" y="8" width="6" height="3.5" />
           <path d="M5 16.5h14" strokeWidth={sw * 0.8} />
+        </g>
+      );
+    case "drawerTable":
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3.5 4.5h17" strokeWidth={sw + 0.8} />
+          <rect x="4.5" y="5.5" width="15" height="14" />
+          <path d="M4.5 12.5h15" />
+          <path d="M9.5 8.2h5M9.5 15.7h5" strokeWidth={sw + 0.5} />
+        </g>
+      );
+    case "ladderMulti":
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round">
+          <path d="M7 3v18M17 3v18" strokeWidth={sw + 0.4} />
+          <path d="M7 6.5h10M7 10h10M7 13.5h10M7 17h10" strokeWidth={sw * 0.85} />
+          <circle cx="7" cy="3.4" r="1.3" fill="#c63a2e" stroke="none" />
+          <circle cx="17" cy="3.4" r="1.3" fill="#c63a2e" stroke="none" />
+        </g>
+      );
+    case "ladderStep":
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round">
+          <path d="M8.5 6.5a3.5 3.5 0 0 1 7 0" />
+          <path d="M8.5 6.5L5.5 21M15.5 6.5L18.5 21" strokeWidth={sw + 0.3} />
+          <path d="M7.3 11h9.4M6.5 15h11M5.8 19h12.4" strokeWidth={sw + 0.6} />
+        </g>
+      );
+    case "bench":
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 13V6.5a2.7 2.7 0 0 1 5.3 0a2.7 2.7 0 0 1 5.4 0a2.7 2.7 0 0 1 5.3 0V13" />
+          <path d="M3 14.5h18" strokeWidth={sw + 0.8} />
+          <path d="M4.5 14.5v6M19.5 14.5v6M4.5 18.5h15" strokeWidth={sw * 0.85} />
+        </g>
+      );
+    case "closetCubby":
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round">
+          <rect x="5" y="2.5" width="14" height="19" />
+          <path d="M6.5 6h11" strokeWidth={sw + 0.3} />
+          <path d="M9 6v1.6M12 6v1.6M15 6v1.6" strokeWidth={sw * 0.8} />
+          <path d="M5 12.5h14M5 16.5h14" />
+        </g>
+      );
+    case "hookRack":
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.5" y="8.5" width="19" height="3" />
+          <path d="M4.2 11.5v3a1.2 1.2 0 0 0 2.4 0M7.7 11.5v3a1.2 1.2 0 0 0 2.4 0M11.2 11.5v3a1.2 1.2 0 0 0 2.4 0M14.7 11.5v3a1.2 1.2 0 0 0 2.4 0M18.2 11.5v3a1.2 1.2 0 0 0 2.4 0" strokeWidth={sw * 0.9} />
         </g>
       );
     default:

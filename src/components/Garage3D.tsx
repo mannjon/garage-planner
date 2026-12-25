@@ -151,6 +151,138 @@ function buildPiece(def: ComponentDef): THREE.Group {
       g.add(box(w * 0.42, 0.5, 0.08, frame, 0, h - 0.45, d / 2 - 0.06));
       break;
     }
+    case "drawerTable": {
+      // Oak 2-drawer side table: body, top slab, two drawer fronts
+      // with slot handles on the front (+Z) face, plinth base.
+      const oak = mat(0xa9743f, { roughness: 0.65 });
+      const oakLight = mat(0xba854c, { roughness: 0.6 });
+      const slot = mat(0x4a3319, { roughness: 0.8 });
+      g.add(box(w - 0.08, 0.14, d - 0.08, oak, 0, 0.07, 0));
+      g.add(box(w, h - 0.2, d, oak, 0, 0.14 + (h - 0.2) / 2, 0));
+      g.add(box(w + 0.06, 0.09, d + 0.06, oakLight, 0, h - 0.045, 0));
+      const dh = (h - 0.34) / 2;
+      for (let i = 0; i < 2; i++) {
+        const cy = 0.2 + dh * (i + 0.5);
+        g.add(box(w - 0.16, dh - 0.07, 0.05, oakLight, 0, cy, d / 2 + 0.01));
+        g.add(box(0.42, 0.06, 0.04, slot, 0, cy + dh / 2 - 0.16, d / 2 + 0.045));
+      }
+      break;
+    }
+    case "ladderMulti": {
+      // Folded multi-position ladder standing: two aluminum rail
+      // pairs, rungs across the front pair, red hinge caps on top.
+      const alu = mat(0xc9ced4, { metalness: 0.7, roughness: 0.35 });
+      const red = mat(0xc63a2e, { roughness: 0.5 });
+      const px = w / 2 - 0.09;
+      const pz = d / 2 - 0.09;
+      for (const sx of [-1, 1])
+        for (const sz of [-1, 1])
+          g.add(box(0.13, h, 0.13, alu, sx * px, h / 2, sz * pz));
+      const rungs = 6;
+      for (let i = 0; i < rungs; i++) {
+        const y = 0.55 + (h - 1.1) * (i / (rungs - 1));
+        g.add(box(w - 0.18, 0.09, 0.09, alu, 0, y, pz));
+        g.add(box(w - 0.18, 0.09, 0.09, alu, 0, y, -pz));
+      }
+      for (const sx of [-1, 1])
+        g.add(box(0.17, 0.22, d - 0.05, red, sx * px, h - 0.11, 0));
+      break;
+    }
+    case "ladderStep": {
+      // Open 3-step ladder: A-frame legs, three steps, top handle.
+      const frame = mat(0x8b9096, { metalness: 0.5, roughness: 0.45 });
+      const stepM = mat(0xb9bdc2, { metalness: 0.4, roughness: 0.5 });
+      const px = w / 2 - 0.08;
+      const lean = Math.atan2(d / 2 - 0.18, h - 0.55);
+      const legLen = Math.hypot(h - 0.55, d / 2 - 0.18);
+      for (const sx of [-1, 1]) {
+        const front = box(0.1, legLen, 0.07, frame, sx * px, (h - 0.55) / 2, (d / 2 - 0.18) / 2);
+        front.rotation.x = lean;
+        g.add(front);
+        const back = box(0.1, legLen, 0.07, frame, sx * px, (h - 0.55) / 2, -(d / 2 - 0.18) / 2);
+        back.rotation.x = -lean;
+        g.add(back);
+        g.add(box(0.08, 0.6, 0.07, frame, sx * px, h - 0.3, 0));
+      }
+      g.add(box(w - 0.1, 0.09, 0.09, frame, 0, h - 0.05, 0));
+      for (let i = 0; i < 3; i++) {
+        const t = (i + 1) / 3.6;
+        const y = (h - 0.55) * t;
+        const z = (d / 2 - 0.18) * (1 - t);
+        g.add(box(w - 0.16, 0.06, 0.62, stepM, 0, y, z - 0.16));
+      }
+      break;
+    }
+    case "bench": {
+      // Pine bench: seat at ~18", scalloped back panel, side legs.
+      const pine = mat(0xbd8a52, { roughness: 0.7 });
+      const pineDark = mat(0xa97742, { roughness: 0.75 });
+      const seatY = 1.5;
+      g.add(box(w, 0.13, d, pine, 0, seatY - 0.065, 0));
+      for (const sx of [-1, 1])
+        g.add(box(0.12, seatY - 0.13, d - 0.1, pineDark, sx * (w / 2 - 0.12), (seatY - 0.13) / 2, 0));
+      g.add(box(w - 0.24, 0.35, 0.08, pineDark, 0, seatY - 0.32, d / 2 - 0.09));
+      // Scalloped back: extruded profile with three arcs on top.
+      const shape = new THREE.Shape();
+      const hw = w / 2;
+      shape.moveTo(-hw, seatY - 0.13);
+      shape.lineTo(-hw, h - 0.3);
+      const arcs = 3;
+      const seg = w / arcs;
+      for (let i = 0; i < arcs; i++) {
+        const x0 = -hw + seg * i;
+        shape.quadraticCurveTo(x0 + seg / 2, h + 0.18, x0 + seg, h - 0.3);
+      }
+      shape.lineTo(hw, seatY - 0.13);
+      shape.closePath();
+      const back = new THREE.Mesh(
+        new THREE.ExtrudeGeometry(shape, { depth: 0.1, bevelEnabled: false }),
+        pine,
+      );
+      back.castShadow = true;
+      back.receiveShadow = true;
+      back.position.z = -d / 2;
+      g.add(back);
+      break;
+    }
+    case "closetCubby": {
+      // White built-in closet unit: side/top/back panels, hanging
+      // rod in the upper section, shelves below, open front (+Z).
+      const white = mat(0xf2f2f4, { roughness: 0.6 });
+      const rodM = mat(0xb9bdc2, { metalness: 0.7, roughness: 0.35 });
+      const t = 0.09;
+      for (const sx of [-1, 1])
+        g.add(box(t, h, d, white, sx * (w / 2 - t / 2), h / 2, 0));
+      g.add(box(w, t, d, white, 0, h - t / 2, 0));
+      g.add(box(w, h, 0.05, white, 0, h / 2, -d / 2 + 0.025));
+      const midY = h * 0.52;
+      g.add(box(w - t * 2, t, d - 0.06, white, 0, midY, 0));
+      for (const f of [0.18, 0.35])
+        g.add(box(w - t * 2, t, d - 0.06, white, 0, h * f, 0));
+      g.add(box(w - t * 2, t, d - 0.06, white, 0, t / 2 + 0.02, 0));
+      const rod = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.035, 0.035, w - t * 2, 12),
+        rodM,
+      );
+      rod.rotation.z = Math.PI / 2;
+      rod.position.set(0, h - 0.42, 0.05);
+      rod.castShadow = true;
+      g.add(rod);
+      break;
+    }
+    case "hookRack": {
+      // Wooden rail with five metal hooks, as pictured.
+      const wood = mat(0xa9743f, { roughness: 0.65 });
+      const hookM = mat(0xc9ced4, { metalness: 0.75, roughness: 0.3 });
+      g.add(box(w, h * 0.62, d, wood, 0, h * 0.69, 0));
+      for (let i = 0; i < 5; i++) {
+        const x = -w / 2 + (w / 5) * (i + 0.5);
+        g.add(box(0.05, h * 0.55, 0.05, hookM, x, h * 0.32, d / 2 - 0.04));
+        g.add(box(0.05, 0.05, 0.22, hookM, x, h * 0.1, d / 2 + 0.06));
+        g.add(box(0.05, h * 0.3, 0.05, hookM, x, h * 0.22, d / 2 + 0.16));
+      }
+      break;
+    }
     default: {
       g.add(box(w, h, d, mat(0x6a6a70), 0, h / 2, 0));
     }
