@@ -24,10 +24,25 @@ export interface Placement {
   d: number | null;
 }
 
+/** A painted floor tile (the Yard Planner's terrain tile, transplanted
+    for floor-tile editing): 1' tile coordinates, type as stored.
+    Only non-default tiles are stored — Epoxy is the default floor and
+    painting it erases the tile, so stored rows are Rubber Mat. */
+export interface FloorTile {
+  x: number;
+  y: number;
+  type: string;
+}
+
 export interface LayoutData {
   placements: Placement[];
+  tiles: FloorTile[];
   settings: Record<string, string>;
 }
+
+/** Floor tile type names as stored through the tiles API ("Epoxy"
+    erases back to the default floor). */
+export const TILE_TYPES = ["Rubber Mat"] as const;
 
 /** Component types the API accepts — exactly Jonathan's pieces. */
 export const COMPONENT_TYPES = [

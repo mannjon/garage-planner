@@ -50,8 +50,17 @@ interface PlacementRow {
   d: number | null;
 }
 
+/** A painted floor tile (the Yard Planner's terrain tile): 1' tile
+    coordinates; only Rubber Mat rows are ever stored. */
+interface TileRow {
+  x: number;
+  y: number;
+  type: string;
+}
+
 interface GarageState {
   placements: PlacementRow[];
+  tiles: TileRow[];
 }
 
 interface LayoutResponse {
@@ -66,6 +75,7 @@ interface LayoutResponse {
     w: number | null;
     d: number | null;
   }>;
+  tiles?: TileRow[];
   settings: Record<string, string>;
 }
 
@@ -85,6 +95,7 @@ async function fetchLayout(): Promise<GarageState> {
       w: p.w ?? null,
       d: p.d ?? null,
     })),
+    tiles: data.tiles ?? [],
   };
 }
 
@@ -254,6 +265,29 @@ function gridPath(step: number): string {
   return d;
 }
 
+// ---------------------------------------------------------------------------
+// Paintable floor tiles — the Yard Planner's terrain painting,
+// transplanted. Epoxy is the default floor and is never stored:
+// painting Epoxy erases a tile back to it. Rubber Mat is the one
+// stored type; its tile renders raised above the epoxy (a dark mat
+// tile in Top view, a slab with thickness in 3D). `base` is the
+// palette swatch chip color (and the brush button's dot).
+// ---------------------------------------------------------------------------
+const FLOOR_TILES = [
+  { key: "epoxy", label: "Epoxy", base: "#8a8578" },
+  { key: "rubberMat", label: "Rubber Mat", base: "#232326" },
+] as const;
+type FloorTileKey = (typeof FLOOR_TILES)[number]["key"];
+function floorTileByKey(key: string): (typeof FLOOR_TILES)[number] {
+  for (const t of FLOOR_TILES) if (t.key === key) return t;
+  return FLOOR_TILES[0];
+}
+/** Tile key -> name as stored through the tiles API. */
+const TILE_TO_API: Record<FloorTileKey, string> = {
+  epoxy: "Epoxy",
+  rubberMat: "Rubber Mat",
+};
+
 const GRID_MINOR = gridPath(1);
 const GRID_HALF = gridPath(0.5);
 
@@ -333,8 +367,9 @@ interface Transform {
 //   when the gesture finishes, so the focus survives long enough
 //   for a second finger to claim the twist). ONLY the focused
 //   component can be moved or rotated. Placing a piece never
-//   focuses it. The yard's paint / wire / bed-resize / ring-resize /
-//   group-highlight gesture kinds are yard content and are not here.
+//   focuses it. The yard's paint (floor tiles) and press-and-hold
+//   group-highlight gestures are here, transplanted; its wire /
+//   bed-resize / ring-resize kinds are yard content and are not.
 // ---------------------------------------------------------------------------
 
 interface TrackedPointer {
@@ -343,6 +378,15 @@ interface TrackedPointer {
 }
 
 type OneGesture =
+  | {
+      kind: "paint";
+      id: number;
+      /** Last painted point, in world feet — moves paint every tile
+          on the segment from here to the new point, so fast drags
+          leave no gaps. */
+      lastWX: number;
+      lastWY: number;
+    }
   | {
       kind: "pan";
       id: number;
@@ -388,10 +432,9 @@ type OneGesture =
           cancelled copy (no-drag lift, second-finger abandon)
           pushes nothing. */
       preCopySnapshot: PlacementRow[] | null;
-      /** True once a press-and-hold on this piece fired the
-          stack/group panel: the gesture is consumed — release
-          leaves the panel open, dragging does nothing. */
-      panelHeld: boolean;
+      /** True once a press-and-hold fired: the press became a
+          highlight / ungroup toggle instead of a drag. */
+      held: boolean;
     }
   | {
       kind: "press";
@@ -429,9 +472,8 @@ type OneGesture =
       grabDY: number;
       /** The pre-spawn placements snapshot (see the plant variant). */
       preCopySnapshot: PlacementRow[] | null;
-      /** True once a press-and-hold fired the stack/group panel
-          (see the plant variant). */
-      panelHeld: boolean;
+      /** True once a press-and-hold fired (see the plant variant). */
+      held: boolean;
     };
 
 interface TwoGesture {
@@ -482,7 +524,7 @@ export default function Planner() {
   useEffect(() => {
     refetch();
   }, [refetch]);
-  const data: GarageState = state ?? { placements: [] };
+  const data: GarageState = state ?? { placements: [], tiles: [] };
   const isPending = state === null && !loadFailed;
   const isError = loadFailed;
 
@@ -516,46 +558,21 @@ export default function Planner() {
     drawerOpenRef.current = drawerOpen;
   }, [drawerOpen]);
   const [saveError, setSaveError] = useState<string | null>(null);
-  // ---- press-and-hold stack/group panel (Jonathan's order,
-  // 2026-12-10) --------------------------------------------------
-  // Holding a placed piece (350 ms, still) pops it, buzzes, and
-  // springs a two-icon panel (Stack / Group-or-Ungroup) in above
-  // it. Choosing one arms a tap mode: stack waits for a tap on a
-  // base piece; group toggles membership per tap until a tap on
-  // empty space finishes. The armed mode lives in a ref (gesture
-  // handlers read it mid-flight) with a tick state to re-render
-  // the member highlights.
-  const [panel, setPanelState] = useState<{
-    pieceId: number;
-    x: number;
-    y: number;
-  } | null>(null);
-  const panelRef = useRef<{ pieceId: number; x: number; y: number } | null>(
-    null,
+  // Components highlighted by press-and-hold, waiting to be grouped
+  // (the Yard Planner's system, transplanted).
+  const [highlighted, setHighlighted] = useState<ReadonlySet<number>>(
+    () => new Set(),
   );
-  const setPanel = useCallback(
-    (next: { pieceId: number; x: number; y: number } | null) => {
-      panelRef.current = next;
-      setPanelState(next);
-    },
-    [],
-  );
-  type ArmedMode =
-    | { mode: "stack"; pieceId: number }
-    | {
-        mode: "group";
-        anchorId: number;
-        members: number[];
-        initial: number[];
-      };
-  const armedRef = useRef<ArmedMode | null>(null);
-  const [, setArmedTick] = useState(0);
-  const setArmed = useCallback((next: ArmedMode | null) => {
-    armedRef.current = next;
-    setArmedTick((t) => t + 1);
-  }, []);
-  /** The piece that just popped from a hold firing (brief scale). */
-  const [popId, setPopId] = useState<number | null>(null);
+  // Brush tool: the floor tile being painted (null = brush off),
+  // whether the tile palette is open, and the tiles painted by the
+  // current stroke that the server has not confirmed yet (keyed
+  // "x,y"; server rows show through wherever there is no pending
+  // entry).
+  const [brushTile, setBrushTile] = useState<FloorTileKey | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [pendingTiles, setPendingTiles] = useState<
+    Record<string, FloorTileKey>
+  >({});
   const viewRef = useRef<View | null>(null);
   const sizeRef = useRef<{ w: number; h: number } | null>(null);
   const selectedRef = useRef<number | null>(null);
@@ -783,6 +800,53 @@ export default function Planner() {
     [flashSaveError],
   );
 
+  /** Sends a finished paint stroke's tiles to the server in one
+      batch (the yard's paintMutation): on success the tiles merge
+      into the layout state; on failure the unconfirmed stroke
+      reverts so the plan shows what's saved. */
+  const paintMutation = useCallback(
+    (items: Array<{ x: number; y: number; tile: FloorTileKey }>) => {
+      void (async () => {
+        try {
+          const r = await fetch("/api/tiles", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tiles: items.map((it) => ({
+                x: it.x,
+                y: it.y,
+                type: TILE_TO_API[it.tile],
+              })),
+            }),
+          });
+          if (!r.ok) throw new Error("save failed");
+          setState((s) => {
+            if (!s) return s;
+            const merged = new Map<string, TileRow>(
+              s.tiles.map((t) => [`${t.x},${t.y}`, t] as const),
+            );
+            for (const it of items) {
+              const key = `${it.x},${it.y}`;
+              if (it.tile === "epoxy") merged.delete(key);
+              else
+                merged.set(key, {
+                  x: it.x,
+                  y: it.y,
+                  type: TILE_TO_API[it.tile],
+                });
+            }
+            return { ...s, tiles: [...merged.values()] };
+          });
+          setSaveError(null);
+        } catch {
+          setPendingTiles({});
+          flashSaveError();
+        }
+      })();
+    },
+    [flashSaveError],
+  );
+
   // ---- undo / redo application -----------------------------------
   // Applying a snapshot sets the local placements to it AND syncs
   // the database through the same placement endpoints the mutations
@@ -883,6 +947,13 @@ export default function Planner() {
         const sel = selectedRef.current;
         if (sel != null && !finalRows.some((r) => r.id === sel))
           setSelectedId(null);
+        // Highlighted pieces that no longer exist drop out.
+        setHighlighted((cur) => {
+          const next = new Set(
+            [...cur].filter((id) => finalRows.some((r) => r.id === id)),
+          );
+          return next.size === cur.size ? cur : next;
+        });
       })();
     },
     [deletePlacement, patchPlacement, postPlacement, flashSaveError],
@@ -951,6 +1022,47 @@ export default function Planner() {
   const placements = data.placements;
   const selected = placements.find((p) => p.id === selectedId) ?? null;
 
+  // True when any press-and-hold-highlighted component belongs to a
+  // group — the GRP button then offers to dissolve those groups.
+  // (GRP runs off the highlight set; Remove runs off the highlight
+  // set when pieces are highlighted, and off the focused component
+  // otherwise. Both the highlight set and the focus may persist.)
+  const highlightedHasGroup = useMemo(
+    () =>
+      placements.some((p) => highlighted.has(p.id) && p.groupId != null),
+    [placements, highlighted],
+  );
+
+  // Painted floor tiles: server rows (Rubber Mat only) with the
+  // current stroke's pending tiles laid over them.
+  const mergedTiles = useMemo(() => {
+    const merged = new Map<string, FloorTileKey>();
+    for (const t of data.tiles) merged.set(`${t.x},${t.y}`, "rubberMat");
+    for (const [key, tile] of Object.entries(pendingTiles)) {
+      if (tile === "epoxy") merged.delete(key);
+      else merged.set(key, tile);
+    }
+    return merged;
+  }, [data.tiles, pendingTiles]);
+  // Top view: one path of 1' tile rects for the mat tiles.
+  const matTilePath = useMemo(() => {
+    let d = "";
+    for (const key of mergedTiles.keys()) {
+      const [xs = "0", ys = "0"] = key.split(",");
+      d += `M${Number(xs)} ${WORLD_H - Number(ys) - 1}h1v1h-1z`;
+    }
+    return d;
+  }, [mergedTiles]);
+  // 3D: the mat tile coordinates for the raised slabs.
+  const matTiles = useMemo(
+    () =>
+      [...mergedTiles.keys()].map((key) => {
+        const [xs = "0", ys = "0"] = key.split(",");
+        return { x: Number(xs), y: Number(ys) };
+      }),
+    [mergedTiles],
+  );
+
   const liveOf = useCallback(
     (p: PlacementRow): Transform =>
       live.get(p.id) ?? { x: p.x, y: p.y, rot: p.rot },
@@ -1005,15 +1117,6 @@ export default function Planner() {
     },
     [],
   );
-
-  /** World (feet) → canvas screen coordinates, screenToWorld's
-      inverse: where a piece sits on screen (the hold panel
-      springs in above it). */
-  const worldToScreen = useCallback((wx: number, wy: number): [number, number] => {
-    const v = viewRef.current!;
-    const [ru, rv] = rotPt(wx, WORLD_H - wy, v.rot);
-    return [v.tx + ru * v.scale, v.ty + rv * v.scale];
-  }, []);
 
   // ---- placement --------------------------------------------------
 
@@ -1071,11 +1174,10 @@ export default function Planner() {
     deselectPending: false,
   });
 
-  // ---- press-and-hold stack/group (Jonathan's order, 2026-12-10)
-  // Press and hold a placed piece — still within the 6 px tap
-  // threshold for 350 ms, the emoji-panel long-press timing — and
-  // the piece pops, the phone buzzes, and a two-icon panel springs
-  // in above it: Stack, and Group (Ungroup when already grouped).
+  // ---- press-and-hold highlight + floor-tile painting ------------
+  // The Yard Planner's system, transplanted: press and hold a placed
+  // piece (~350 ms, without moving) to highlight it; the GRP button
+  // groups the highlighted set, the trash button deletes it.
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearHoldTimer = useCallback(() => {
     if (holdTimerRef.current) {
@@ -1083,16 +1185,9 @@ export default function Planner() {
       holdTimerRef.current = null;
     }
   }, []);
-  /** A tap being tracked while a stack/group mode is armed, and a
-      tap that dismissed the panel: both are consumed whole. */
-  const armedTapRef = useRef<{
-    pointerId: number;
-    plantId: number | null;
-    startX: number;
-    startY: number;
-    dead: boolean;
-  } | null>(null);
-  const dismissTapRef = useRef<number | null>(null);
+  // Tiles touched by the in-progress paint stroke, keyed "x,y" —
+  // flushed to the server in one batch when the stroke ends.
+  const strokeRef = useRef(new Map<string, FloorTileKey>());
 
   const newGroupId = useCallback(
     () =>
@@ -1106,10 +1201,16 @@ export default function Planner() {
   const settleGroupWrites = useCallback(
     (
       writes: Map<number, string | null>,
-      excludeId?: number,
+      excludeId?: number | ReadonlySet<number>,
     ): Map<number, string | null> => {
+      const excluded =
+        excludeId == null
+          ? null
+          : typeof excludeId === "number"
+            ? new Set([excludeId])
+            : excludeId;
       const rows = dataRef.current.placements.filter(
-        (r) => r.id !== excludeId,
+        (r) => !excluded?.has(r.id),
       );
       const touched = new Set<string>();
       for (const [id, gid] of writes) {
@@ -1117,11 +1218,10 @@ export default function Planner() {
         const cur = dataRef.current.placements.find((r) => r.id === id);
         if (cur?.groupId) touched.add(cur.groupId);
       }
-      if (excludeId != null) {
-        const ex = dataRef.current.placements.find(
-          (r) => r.id === excludeId,
-        );
-        if (ex?.groupId) touched.add(ex.groupId);
+      if (excluded) {
+        for (const r of dataRef.current.placements) {
+          if (excluded.has(r.id) && r.groupId) touched.add(r.groupId);
+        }
       }
       const finalGid = (r: PlacementRow) =>
         writes.has(r.id) ? writes.get(r.id)! : r.groupId;
@@ -1161,186 +1261,184 @@ export default function Planner() {
     [patchPlacement],
   );
 
-  /** Arm the 350 ms hold on a press/plant gesture. Moving past
-      the tap threshold, ending, or abandoning cancels it (the
-      ordinary drag/pan proceeds); firing consumes the gesture. */
+  /** Press-and-hold on a placed component: highlight it (or
+      un-highlight it), or — if it belongs to a group — pull just it
+      out of the group (the yard's holdToggle). */
+  const holdToggle = useCallback(
+    (plantId: number) => {
+      const piece = dataRef.current.placements.find(
+        (q) => q.id === plantId,
+      );
+      if (!piece) return;
+      if (piece.groupId != null) {
+        pushHistory(snapshotPlacements());
+        applyGroupWrites(
+          settleGroupWrites(new Map([[plantId, null]])),
+        );
+        return;
+      }
+      setHighlighted((cur) => {
+        const next = new Set(cur);
+        if (next.has(plantId)) next.delete(plantId);
+        else next.add(plantId);
+        return next;
+      });
+    },
+    [pushHistory, snapshotPlacements, applyGroupWrites, settleGroupWrites],
+  );
+
+  /** Arm the 350 ms hold on a press/plant gesture (the yard's
+      timing). Moving past the tap threshold, ending, or abandoning
+      cancels it (the ordinary drag/pan proceeds); firing toggles
+      the highlight and consumes the gesture. */
   const armHold = useCallback(
     (g: Extract<OneGesture, { kind: "plant" | "press" }>) => {
       clearHoldTimer();
       holdTimerRef.current = setTimeout(() => {
         holdTimerRef.current = null;
         if (session.current.one !== g || g.moved || g.copying) return;
-        const piece = dataRef.current.placements.find(
-          (q) => q.id === g.plantId,
-        );
-        if (!piece) return;
-        g.panelHeld = true;
-        try {
-          navigator.vibrate?.(15);
-        } catch {
-          // No vibration on this device — the pop still cues it.
-        }
-        setPopId(piece.id);
-        setTimeout(
-          () => setPopId((cur) => (cur === piece.id ? null : cur)),
-          240,
-        );
-        const [sx, sy] = worldToScreen(piece.x, piece.y);
-        const w = sizeRef.current?.w ?? sx * 2;
-        setPanel({
-          pieceId: piece.id,
-          x: Math.min(Math.max(sx, 60), Math.max(60, w - 60)),
-          y: Math.max(64, sy - 16),
-        });
+        g.held = true;
+        holdToggle(g.plantId);
       }, 350);
     },
-    [clearHoldTimer, worldToScreen, setPanel],
+    [clearHoldTimer, holdToggle],
   );
 
-  const armStack = useCallback(
-    (pieceId: number) => {
-      setPanel(null);
-      setSelectedId(pieceId);
-      setArmed({ mode: "stack", pieceId });
-    },
-    [setPanel, setArmed],
-  );
-
-  const armGroup = useCallback(
-    (anchorId: number) => {
-      const rows = dataRef.current.placements;
-      const anchor = rows.find((r) => r.id === anchorId);
-      const members = anchor?.groupId
-        ? rows.filter((r) => r.groupId === anchor.groupId).map((r) => r.id)
-        : [anchorId];
-      setPanel(null);
-      setArmed({ mode: "group", anchorId, members, initial: [...members] });
-    },
-    [setPanel, setArmed],
-  );
-
-  const ungroupPiece = useCallback(
-    (pieceId: number) => {
-      const piece = dataRef.current.placements.find(
-        (r) => r.id === pieceId,
-      );
-      setPanel(null);
-      if (!piece?.groupId) return;
+  /** The GRP button: group everything highlighted (2+), or — when
+      highlighted components belong to groups — dissolve every group
+      the highlight set touches (all of each group's members, not
+      just the highlighted ones). Runs entirely off the highlight
+      set (the yard's onGrpPress). */
+  const onGrpPress = useCallback(() => {
+    const rows = dataRef.current.placements;
+    if (highlighted.size >= 2) {
+      const ids = [...highlighted];
+      const gid = newGroupId();
       pushHistory(snapshotPlacements());
       applyGroupWrites(
-        settleGroupWrites(new Map([[pieceId, null]])),
+        settleGroupWrites(
+          new Map<number, string | null>(ids.map((id) => [id, gid])),
+        ),
+      );
+      setHighlighted(new Set());
+    } else if (highlightedHasGroup) {
+      const gids = new Set(
+        rows
+          .filter((r) => highlighted.has(r.id) && r.groupId != null)
+          .map((r) => r.groupId),
+      );
+      const ids = rows
+        .filter((r) => r.groupId != null && gids.has(r.groupId))
+        .map((r) => r.id);
+      if (ids.length > 0) {
+        pushHistory(snapshotPlacements());
+        applyGroupWrites(
+          new Map<number, string | null>(ids.map((id) => [id, null])),
+        );
+      }
+      setHighlighted(new Set());
+    }
+  }, [
+    highlighted,
+    highlightedHasGroup,
+    newGroupId,
+    pushHistory,
+    snapshotPlacements,
+    applyGroupWrites,
+    settleGroupWrites,
+  ]);
+
+  /** The Remove button: deletes every highlighted component (the
+      yard's onRemoveHighlighted). A group left with one member by
+      the deletion clears that member's group id as part of the
+      same action. */
+  const onRemoveHighlighted = useCallback(() => {
+    const ids = [...highlighted];
+    if (ids.length === 0) return;
+    pushHistory(snapshotPlacements());
+    const writes = settleGroupWrites(
+      new Map<number, string | null>(),
+      new Set(ids),
+    );
+    setHighlighted(new Set());
+    for (const id of ids) removeMutation(id);
+    if (writes.size > 0) applyGroupWrites(writes);
+    if (selectedRef.current != null && ids.includes(selectedRef.current))
+      setSelectedId(null);
+  }, [
+    highlighted,
+    pushHistory,
+    snapshotPlacements,
+    settleGroupWrites,
+    removeMutation,
+    applyGroupWrites,
+  ]);
+
+  // --- floor-tile painting (the yard's terrain painting) ----------
+  /** Paints the single 1' tile under a world point (feet) with the
+      active brush tile, if that tile is inside the room. */
+  const paintTileAt = useCallback(
+    (wx: number, wy: number) => {
+      const tile = brushTile;
+      if (!tile) return;
+      const tx = Math.floor(wx);
+      const ty = Math.floor(wy);
+      if (tx < 0 || ty < 0 || tx >= WORLD_W || ty >= WORLD_H) return;
+      if (!inRoom(tx + 0.5, ty + 0.5)) return;
+      const key = `${tx},${ty}`;
+      if (strokeRef.current.get(key) === tile) return;
+      strokeRef.current.set(key, tile);
+      setPendingTiles((cur) =>
+        cur[key] === tile ? cur : { ...cur, [key]: tile },
       );
     },
-    [setPanel, pushHistory, snapshotPlacements, applyGroupWrites, settleGroupWrites],
+    [brushTile],
   );
 
-  /** A tap while stack/group is armed. Stack: a tap on a different
-      piece makes it the base — the stacking piece moves to its
-      exact x/y, sits on top of it (z = base z + base height), and
-      both share a group. Group: taps toggle membership; a tap on
-      empty space finishes and writes the result. */
-  const handleArmedTap = useCallback(
-    (plantId: number | null) => {
-      const armed = armedRef.current;
-      if (!armed) return;
-      const rows = dataRef.current.placements;
-      if (armed.mode === "stack") {
-        if (plantId == null || plantId === armed.pieceId) {
-          setArmed(null);
-          return;
-        }
-        const stack = rows.find((r) => r.id === armed.pieceId);
-        const base = rows.find((r) => r.id === plantId);
-        setArmed(null);
-        if (!stack || !base) return;
-        const gid = base.groupId ?? newGroupId();
-        const nz = base.z + defOf(base.plantType).h;
-        pushHistory(snapshotPlacements());
-        const writes = settleGroupWrites(
-          new Map<number, string | null>([
-            [stack.id, gid],
-            [base.id, gid],
-          ]),
-        );
-        const stackGid = writes.get(stack.id) ?? gid;
-        setState((st) =>
-          st
-            ? {
-                ...st,
-                placements: st.placements.map((r) =>
-                  r.id === stack.id
-                    ? { ...r, x: base.x, y: base.y, z: nz, groupId: stackGid }
-                    : writes.has(r.id)
-                      ? { ...r, groupId: writes.get(r.id)! }
-                      : r,
-                ),
-              }
-            : st,
-        );
-        patchPlacement(stack.id, {
-          x: base.x,
-          y: base.y,
-          z: nz,
-          groupId: stackGid,
-        });
-        for (const [id, g2] of writes) {
-          if (id !== stack.id) patchPlacement(id, { groupId: g2 });
-        }
-        return;
+  /** Paints every tile along the segment between two world points. */
+  const paintSegment = useCallback(
+    (x0: number, y0: number, x1: number, y1: number) => {
+      const dist = Math.hypot(x1 - x0, y1 - y0);
+      const steps = Math.max(1, Math.ceil(dist / 0.35));
+      for (let i = 0; i <= steps; i++) {
+        paintTileAt(x0 + ((x1 - x0) * i) / steps, y0 + ((y1 - y0) * i) / steps);
       }
-      // Group mode.
-      if (plantId != null) {
-        const members = armed.members.includes(plantId)
-          ? armed.members.filter((id) => id !== plantId)
-          : [...armed.members, plantId];
-        setArmed({ ...armed, members });
-        return;
-      }
-      setArmed(null);
-      const final = armed.members;
-      const initial = armed.initial;
-      const same =
-        final.length === initial.length &&
-        final.every((id) => initial.includes(id));
-      if (same) return;
-      const writes = new Map<number, string | null>();
-      if (final.length < 2) {
-        for (const id of new Set([...initial, ...final]))
-          writes.set(id, null);
-      } else {
-        const anchor = rows.find((r) => r.id === armed.anchorId);
-        const gid =
-          (anchor && final.includes(anchor.id) ? anchor.groupId : null) ??
-          final
-            .map((id) => rows.find((r) => r.id === id)?.groupId)
-            .find((g2) => g2 != null) ??
-          newGroupId();
-        for (const id of final) writes.set(id, gid);
-        for (const id of initial)
-          if (!final.includes(id)) writes.set(id, null);
-      }
-      const settled = settleGroupWrites(writes);
-      // Drop writes that change nothing; if none remain, the
-      // session changed nothing and earns no history entry.
-      for (const [id, gid] of [...settled]) {
-        const cur = rows.find((r) => r.id === id);
-        if (cur && cur.groupId === gid) settled.delete(id);
-      }
-      if (settled.size === 0) return;
-      pushHistory(snapshotPlacements());
-      applyGroupWrites(settled);
     },
-    [
-      setArmed,
-      newGroupId,
-      defOf,
-      pushHistory,
-      snapshotPlacements,
-      settleGroupWrites,
-      patchPlacement,
-      applyGroupWrites,
-    ],
+    [paintTileAt],
   );
+
+  /** Sends the finished stroke's tiles to the server in one batch. */
+  const commitStroke = useCallback(() => {
+    if (strokeRef.current.size === 0) return;
+    const items = [...strokeRef.current.entries()].map(([key, tile]) => {
+      const [xs = "0", ys = "0"] = key.split(",");
+      return { x: Number(xs), y: Number(ys), tile };
+    });
+    strokeRef.current.clear();
+    if (items.length > 0) paintMutation(items);
+  }, [paintMutation]);
+
+  const exitBrush = useCallback(() => {
+    setBrushTile(null);
+    setPaletteOpen(false);
+  }, []);
+
+  /** Brush button: opens the floor-tile palette; tapping it again
+      (palette open or brush active) leaves brush mode. */
+  const onBrushPress = useCallback(() => {
+    if (paletteOpen || brushTile) {
+      exitBrush();
+    } else {
+      setPaletteOpen(true);
+    }
+  }, [paletteOpen, brushTile, exitBrush]);
+
+  const pickTile = useCallback((key: FloorTileKey) => {
+    setBrushTile(key);
+    setPaletteOpen(false);
+    setSelectedId(null);
+    setDrawerOpen(false);
+  }, []);
 
   /** The copy's CURRENT row for a copy gesture: placeAt returns
       addMutation's optimistic temp id, which is swapped for the
@@ -1464,6 +1562,23 @@ export default function Planner() {
       s.mode = "one";
       s.deselectPending = false;
       const [wx, wy] = screenToWorld(sx, sy);
+      // Brush mode: a one-finger drag paints floor tiles instead of
+      // panning or dragging components.
+      if (brushTile) {
+        // Painting starts on the floor, off any component: drop the
+        // selection so nothing stays active while painting.
+        setSelectedId(null);
+        strokeRef.current.clear();
+        s.one = {
+          kind: "paint",
+          id: pointerId,
+          lastWX: wx,
+          lastWY: wy,
+        };
+        paintTileAt(wx, wy);
+        setGesturing(true);
+        return;
+      }
       if (plantId != null) {
         // This press's number in the piece's tap sequence: it
         // continues the tracked sequence only when it lands on the
@@ -1510,7 +1625,7 @@ export default function Planner() {
             copyId: null,
             knownIds: null,
             preCopySnapshot: null,
-            panelHeld: false,
+            held: false,
           };
           s.one = g;
           if (copying) {
@@ -1536,7 +1651,7 @@ export default function Planner() {
             grabDX: 0,
             grabDY: 0,
             preCopySnapshot: null,
-            panelHeld: false,
+            held: false,
           };
           s.one = g;
           if (copying) {
@@ -1562,7 +1677,7 @@ export default function Planner() {
       }
       setGesturing(true);
     },
-    [screenToWorld, live, driveCopyDrag, armHold],
+    [screenToWorld, live, driveCopyDrag, armHold, brushTile, paintTileAt],
   );
 
   const beginTwoPointer = useCallback(() => {
@@ -1615,10 +1730,15 @@ export default function Planner() {
     (g: OneGesture) => {
       const s = session.current;
       clearHoldTimer();
-      // A hold that fired the panel consumed this gesture: release
-      // leaves the panel open and resolves as nothing — no focus,
+      // A finished paint stroke flushes its tiles in one batch.
+      if (g.kind === "paint") {
+        commitStroke();
+        return;
+      }
+      // A press that became a hold already toggled the highlight /
+      // group membership: release resolves as nothing — no focus,
       // no deselect, no tap-sequence entry.
-      if ((g.kind === "plant" || g.kind === "press") && g.panelHeld) return;
+      if ((g.kind === "plant" || g.kind === "press") && g.held) return;
       // Tap-sequence bookkeeping for the triple-tap copy trigger:
       // a gesture on a piece that finishes without having moved is
       // a completed tap and extends the piece's sequence; a
@@ -1758,6 +1878,7 @@ export default function Planner() {
       snapshotPlacements,
       clearHoldTimer,
       patchPlacement,
+      commitStroke,
     ],
   );
 
@@ -1768,6 +1889,9 @@ export default function Planner() {
     clearHoldTimer();
     const s = session.current;
     const g = s.one;
+    // An abandoned paint stroke still commits: its tiles are
+    // already on the plan.
+    if (g?.kind === "paint") commitStroke();
     if (
       g &&
       (g.kind === "plant" || g.kind === "press") &&
@@ -1791,7 +1915,13 @@ export default function Planner() {
     s.deselectPending = false;
     setLive(new Map());
     if (s.pointers.size === 0) setGesturing(false);
-  }, [applyDomTransform, resolveCopyRow, removeMutation, clearHoldTimer]);
+  }, [
+    applyDomTransform,
+    resolveCopyRow,
+    removeMutation,
+    clearHoldTimer,
+    commitStroke,
+  ]);
 
   const teardownSession = useCallback(() => {
     clearHoldTimer();
@@ -1821,30 +1951,6 @@ export default function Planner() {
       const plantId = plantEl
         ? Number(plantEl.getAttribute("data-plant-id"))
         : null;
-      // The hold panel is open: a tap anywhere else dismisses it
-      // and is consumed whole.
-      if (panelRef.current) {
-        setPanel(null);
-        dismissTapRef.current = e.pointerId;
-        (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
-        return;
-      }
-      if (dismissTapRef.current != null) return;
-      // Stack/group armed: taps drive the armed mode, never focus
-      // or pan.
-      if (armedRef.current) {
-        if (!armedTapRef.current) {
-          armedTapRef.current = {
-            pointerId: e.pointerId,
-            plantId,
-            startX: sx,
-            startY: sy,
-            dead: false,
-          };
-          (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
-        }
-        return;
-      }
       const s = session.current;
       (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
       s.pointers.set(e.pointerId, { x: sx, y: sy });
@@ -1862,7 +1968,7 @@ export default function Planner() {
       if (s.pointers.size > 2) return;
       beginOnePointer(e.pointerId, sx, sy, plantId);
     },
-    [viewMode, localPoint, abandonOnePointer, beginTwoPointer, beginOnePointer, setPanel],
+    [viewMode, localPoint, abandonOnePointer, beginTwoPointer, beginOnePointer],
   );
 
   const moveTwoPointer = useCallback(
@@ -1948,6 +2054,13 @@ export default function Planner() {
         tracked.x = sx;
         tracked.y = sy;
       }
+      if (g.kind === "paint") {
+        const [wx, wy] = screenToWorld(sx, sy);
+        paintSegment(g.lastWX, g.lastWY, wx, wy);
+        g.lastWX = wx;
+        g.lastWY = wy;
+        return;
+      }
       const travel = Math.hypot(sx - g.startX, sy - g.startY);
       if (!g.moved && travel > 6) {
         g.moved = true;
@@ -1955,9 +2068,8 @@ export default function Planner() {
         // proceeds exactly as it always has.
         clearHoldTimer();
       }
-      // A hold that fired consumed the gesture: dragging after it
-      // does nothing.
-      if ((g.kind === "plant" || g.kind === "press") && g.panelHeld) return;
+      // A held press (highlight toggle) ignores moves.
+      if ((g.kind === "plant" || g.kind === "press") && g.held) return;
       if (
         g.kind === "pan" ||
         (g.kind === "press" && g.moved && !g.copying)
@@ -2018,37 +2130,27 @@ export default function Planner() {
         setLive(next);
       }
     },
-    [localPoint, screenToWorld, applyDomTransform, driveCopyDrag, clearHoldTimer],
+    [
+      localPoint,
+      screenToWorld,
+      applyDomTransform,
+      driveCopyDrag,
+      clearHoldTimer,
+      paintSegment,
+    ],
   );
 
   const handleCanvasMove = useCallback(
     (e: ReactPointerEvent) => {
-      if (dismissTapRef.current === e.pointerId) return;
-      const at = armedTapRef.current;
-      if (at && at.pointerId === e.pointerId) {
-        const [sx, sy] = localPoint(e);
-        if (Math.hypot(sx - at.startX, sy - at.startY) > 6) at.dead = true;
-        return;
-      }
       const s = session.current;
       if (s.mode === "two") moveTwoPointer(e);
       else if (s.mode === "one") moveOnePointer(e);
     },
-    [moveTwoPointer, moveOnePointer, localPoint],
+    [moveTwoPointer, moveOnePointer],
   );
 
   const handleCanvasUp = useCallback(
     (e: ReactPointerEvent, cancelled: boolean) => {
-      if (dismissTapRef.current === e.pointerId) {
-        dismissTapRef.current = null;
-        return;
-      }
-      const at = armedTapRef.current;
-      if (at && at.pointerId === e.pointerId) {
-        armedTapRef.current = null;
-        if (!cancelled && !at.dead) handleArmedTap(at.plantId);
-        return;
-      }
       const s = session.current;
       const wasTracked = s.pointers.delete(e.pointerId);
       if (!wasTracked && s.mode === "idle") return;
@@ -2077,7 +2179,7 @@ export default function Planner() {
         if (s.pointers.size === 0) teardownSession();
       }
     },
-    [finishTwoPointer, finishOnePointer, abandonOnePointer, teardownSession, handleArmedTap],
+    [finishTwoPointer, finishOnePointer, abandonOnePointer, teardownSession],
   );
 
   // Mouse wheel zoom (the desktop half of "scroll up = in, down =
@@ -2314,6 +2416,10 @@ export default function Planner() {
 
   const halfGridVisible = view != null && view.scale >= view.fit * 1.6;
 
+  // The yard toolbar button class, verbatim.
+  const btnCls =
+    "flex items-center justify-center rounded-[5px] border border-[#404040] bg-[#262626] text-[#ece5d3] hover:bg-[#333333] active:bg-[#3d3d3d]";
+
   const renderDrawerTile = (def: ComponentDef) => (
     <div key={def.type} className="w-full">
       <button
@@ -2388,8 +2494,9 @@ export default function Planner() {
     <div className="fixed inset-0 flex flex-col overflow-hidden bg-[#171208] text-neutral-100">
       {/* Header — the cloned app's shell: the view switch in the
           middle, the view controls (Undo, Redo, Reset view, Grid,
-          Remove) at the right end of the same row, present in both
-          views.
+          Grid) at the right end of the same row, present in both
+          views. The brush / GRP / trash toolbar is the yard's
+          right-side column in Top view.
           No account UI (the app has no login), no Dirt/Photo (yard
           content), no full-screen button (banned), no rotate
           buttons, no zoom buttons, no outlets toggle. */}
@@ -2506,32 +2613,13 @@ export default function Planner() {
               <path d="M3 9h18M3 15h18M9 3v18M15 3v18M3 3h18v18H3z" />
             </svg>
           </button>
-          {selectedId != null && (
-            <button
-              type="button"
-              onClick={removeSelected}
-              aria-label="Remove selected piece"
-              title="Remove piece"
-              className="flex items-center justify-center"
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 8,
-                background: "rgba(90,20,16,0.8)",
-                color: "#ffd9d0",
-              }}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />
-              </svg>
-            </button>
-          )}
         </div>
       </header>
 
       {viewMode === "3d" ? (
         <Garage3D
           placements={placements}
+          matTiles={matTiles}
           resetNonce={camResetNonce}
           onMovePiece={move3DMutation}
         />
@@ -2540,7 +2628,10 @@ export default function Planner() {
           <div
             ref={containerRef}
             className="absolute inset-0"
-            style={{ touchAction: "none" }}
+            style={{
+              touchAction: "none",
+              cursor: brushTile ? "crosshair" : undefined,
+            }}
             {...canvasHandlers}
           >
             {isPending ? (
@@ -2591,6 +2682,17 @@ export default function Planner() {
                       height={WORLD_H}
                       preserveAspectRatio="none"
                     />
+                    {/* Painted Rubber Mat tiles over the epoxy floor. */}
+                    {matTilePath && (
+                      <g clipPath="url(#roomClip)">
+                        <path
+                          d={matTilePath}
+                          fill="#232326"
+                          stroke="#101012"
+                          strokeWidth={0.025}
+                        />
+                      </g>
+                    )}
                     {gridOn && (
                       <g clipPath="url(#roomClip)">
                         <path
@@ -2616,13 +2718,8 @@ export default function Planner() {
                     {placements.map((p) => {
                       const def = defOf(p.plantType);
                       const t = liveOf(p);
-                      const armedNow = armedRef.current;
-                      const isSel =
-                        p.id === selectedId ||
-                        (armedNow?.mode === "stack" &&
-                          armedNow.pieceId === p.id) ||
-                        (armedNow?.mode === "group" &&
-                          armedNow.members.includes(p.id));
+                      const isSel = p.id === selectedId;
+                      const isHl = highlighted.has(p.id);
                       const w = p.w ?? def.w;
                       const d = p.d ?? def.d;
                       const hw = w / 2;
@@ -2637,9 +2734,7 @@ export default function Planner() {
                           data-plant-id={p.id}
                           transform={`translate(${t.x} ${
                             WORLD_H - t.y
-                          }) rotate(${t.rot})${
-                            p.id === popId ? " scale(1.08)" : ""
-                          }`}
+                          }) rotate(${t.rot})`}
                           style={{
                             cursor: gesturing ? "grabbing" : "grab",
                           }}
@@ -2651,6 +2746,18 @@ export default function Planner() {
                             height={d + 0.6}
                             fill="transparent"
                           />
+                          {isHl && (
+                            <rect
+                              x={-hw - 0.3}
+                              y={-hh - 0.3}
+                              width={w + 0.6}
+                              height={d + 0.6}
+                              fill="none"
+                              stroke="#ff5a3c"
+                              strokeWidth={0.09}
+                              strokeDasharray="0.28 0.18"
+                            />
+                          )}
                           <rect
                             x={-hw}
                             y={-hh}
@@ -2731,71 +2838,107 @@ export default function Planner() {
               </svg>
             ) : null}
           </div>
-          {panel &&
-            (() => {
-              const piece = placements.find((q) => q.id === panel.pieceId);
-              if (!piece) return null;
-              const grouped = piece.groupId != null;
-              const btnStyle = {
-                width: 44,
-                height: 44,
-                borderRadius: 5,
-                background: "rgba(255,255,255,0.08)",
-                color: "#f2ecd9",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-              } as const;
-              return (
-                <div
-                  className="absolute z-[45] flex"
+          {/* View controls (the yard's right-side toolbar column):
+              brush, GRP, trash. */}
+          <div
+            className="absolute right-2 z-20 flex flex-col items-center gap-1.5"
+            style={{ top: 8 }}
+          >
+            <button
+              type="button"
+              aria-label="Paint floor tiles"
+              aria-pressed={brushTile != null || paletteOpen}
+              className={`${btnCls} relative h-7 w-7`}
+              style={
+                brushTile
+                  ? { background: "#3d3d3d", borderColor: "#8a8a86" }
+                  : undefined
+              }
+              onClick={onBrushPress}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="3.5" width="13" height="5" rx="1" />
+                <path d="M16 6h2.75A2.25 2.25 0 0 1 21 8.25v2.5a2.25 2.25 0 0 1-2.25 2.25H12a2 2 0 0 0-2 2v.5" />
+                <rect x="8.5" y="15.5" width="3" height="5.5" rx="1" />
+              </svg>
+              {brushTile && (
+                <span
+                  className="absolute right-0.5 bottom-0.5 h-1.5 w-1.5 rounded-full border border-black/50"
+                  style={{ background: floorTileByKey(brushTile).base }}
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+            {(highlighted.size >= 2 || highlightedHasGroup) && (
+              <button
+                type="button"
+                aria-label={
+                  highlighted.size >= 2
+                    ? "Group the highlighted components"
+                    : "Ungroup the highlighted components"
+                }
+                className="flex h-7 w-7 items-center justify-center rounded-[5px] border border-[#8a6a1f] bg-[#5c4510] font-mono text-[9px] font-bold text-[#ffd98a] hover:bg-[#6d5413] active:bg-[#7d6217]"
+                onClick={onGrpPress}
+              >
+                GRP
+              </button>
+            )}
+            {(highlighted.size > 0 || selectedId != null) && (
+              <button
+                type="button"
+                aria-label={
+                  highlighted.size > 0
+                    ? "Remove highlighted components"
+                    : "Remove focused component"
+                }
+                className={`${btnCls} h-7 w-7`}
+                style={{ background: "#8c3520", borderColor: "#a53f26", color: "#ffffff" }}
+                onClick={() => {
+                  if (highlighted.size > 0) onRemoveHighlighted();
+                  else if (selectedId != null) removeSelected();
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 6h18" />
+                  <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+                  <path d="M10 11v6" />
+                  <path d="M14 11v6" />
+                </svg>
+              </button>
+            )}
+          </div>
+
+          {/* Floor-tile palette (brush tool) */}
+          {paletteOpen && (
+            <div
+              className="absolute right-11 z-30 flex flex-col gap-0.5 rounded-[5px] border border-[#404040] bg-[#141414] p-1.5"
+              style={{ top: 8 }}
+              role="group"
+              aria-label="Floor tile to paint"
+            >
+              {FLOOR_TILES.map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  aria-label={`Paint ${t.label}`}
+                  aria-pressed={brushTile === t.key}
+                  className="flex items-center gap-1.5 rounded-[4px] px-1.5 py-1 text-left hover:bg-[#262626]"
                   style={{
-                    left: panel.x,
-                    top: panel.y,
-                    background: "rgba(0,0,0,0.85)",
-                    borderRadius: 5,
-                    border: "1px solid rgba(255,255,255,0.18)",
-                    padding: 6,
-                    gap: 6,
-                    transform: "translate(-50%, -100%)",
-                    animation:
-                      "holdPanelIn 220ms cubic-bezier(.2,1.6,.4,1)",
+                    background: brushTile === t.key ? "#333333" : undefined,
                   }}
-                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => pickTile(t.key)}
                 >
-                  <style>
-                    {`@keyframes holdPanelIn{from{transform:translate(-50%,-100%) scale(.6);opacity:0}60%{transform:translate(-50%,-100%) scale(1.08);opacity:1}to{transform:translate(-50%,-100%) scale(1);opacity:1}}`}
-                  </style>
-                  <button
-                    type="button"
-                    aria-label="Stack"
-                    title="Stack"
-                    onClick={() => armStack(piece.id)}
-                    style={btnStyle}
-                  >
-                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M12 3 21 8l-9 5-9-5 9-5Z" />
-                      <path d="m3 13 9 5 9-5" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={grouped ? "Ungroup" : "Group"}
-                    title={grouped ? "Ungroup" : "Group"}
-                    onClick={() =>
-                      grouped ? ungroupPiece(piece.id) : armGroup(piece.id)
-                    }
-                    style={btnStyle}
-                  >
-                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1.7 1.7" />
-                      <path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1.7-1.7" />
-                      {grouped && <path d="M4 4l16 16" />}
-                    </svg>
-                  </button>
-                </div>
-              );
-            })()}
+                  <span
+                    className="h-3.5 w-3.5 shrink-0 rounded-[3px] border border-white/30"
+                    style={{ background: t.base }}
+                    aria-hidden="true"
+                  />
+                  <span className="text-[10px] whitespace-nowrap">{t.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

@@ -6,11 +6,15 @@ import type { LayoutData } from "@/lib/catalog";
 // (Jonathan's order, 2026-12-06): every placement and setting lives
 // under the one fixed owner key.
 // (Cloned from the Yard Planner's layout route, minus the yard's
-// terrain and wire queries.)
+// wire queries; the terrain query is back as floor tiles.)
 export async function GET() {
-  const [placements, settingsRows] = await Promise.all([
+  const [placements, tiles, settingsRows] = await Promise.all([
     query<{ id: number; type: string; x: number; y: number; z: number | null; rot: number; group_id: string | null; w: number | null; d: number | null }>(
       "SELECT id, type, x, y, rot, group_id, w, d, z FROM placements WHERE user_id = $1 ORDER BY id",
+      [OWNER_ID],
+    ),
+    query<{ x: number; y: number; type: string }>(
+      "SELECT x, y, type FROM floor_tiles WHERE user_id = $1 ORDER BY y, x",
       [OWNER_ID],
     ),
     query<{ key: string; value: string }>(
@@ -34,6 +38,7 @@ export async function GET() {
       w: p.w,
       d: p.d,
     })),
+    tiles: tiles.map((t) => ({ x: t.x, y: t.y, type: t.type })),
     settings,
   };
   return NextResponse.json(data);

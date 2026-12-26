@@ -404,10 +404,16 @@ function buildRoom(scene: THREE.Scene) {
 
 export function Garage3D({
   placements,
+  matTiles,
   resetNonce,
   onMovePiece,
 }: {
   placements: PlacedLike[];
+  /** Painted Rubber Mat floor tiles (1' tile coordinates): each
+      renders as a raised slab on the epoxy floor. Pieces standing
+      on a mat do not change elevation — only the ground tile is
+      raised. */
+  matTiles?: Array<{ x: number; y: number }>;
   /** Bumped by the header's Reset view button while the 3D view is
       up: restores the orbit to its initial framing. */
   resetNonce?: number;
@@ -416,16 +422,16 @@ export function Garage3D({
   onMovePiece?: (id: number, x: number, y: number, z: number) => void;
 }) {
   const mountRef = useRef<HTMLDivElement>(null);
-  const propsRef = useRef({ placements, onMovePiece });
-  propsRef.current = { placements, onMovePiece };
+  const propsRef = useRef({ placements, matTiles, onMovePiece });
+  propsRef.current = { placements, matTiles, onMovePiece };
   const stateRef = useRef<{
-    rebuild: (p: PlacedLike[]) => void;
+    rebuild: (p: PlacedLike[], mats: Array<{ x: number; y: number }>) => void;
     resetCamera?: () => void;
   } | null>(null);
 
   useEffect(() => {
-    stateRef.current?.rebuild(placements);
-  }, [placements]);
+    stateRef.current?.rebuild(placements, matTiles ?? []);
+  }, [placements, matTiles]);
 
   useEffect(() => {
     if (resetNonce) stateRef.current?.resetCamera?.();
@@ -500,6 +506,9 @@ export function Garage3D({
 
     const piecesGroup = new THREE.Group();
     scene.add(piecesGroup);
+    // Rubber Mat floor tiles: raised slabs sitting on the floor.
+    const matsGroup = new THREE.Group();
+    scene.add(matsGroup);
     const pieceGroups = new Map<number, THREE.Group>();
 
     // ---- click-cycle selection (Jonathan's order, 2026-12-07,
@@ -632,7 +641,42 @@ export function Garage3D({
       dirty = true;
     };
 
-    const rebuild = (ps: PlacedLike[]) => {
+    const rebuild = (
+      ps: PlacedLike[],
+      mats: Array<{ x: number; y: number }>,
+    ) => {
+      // Mat tiles first: a dark slab about 1/2" thick per painted
+      // 1' tile, full tile width so adjacent tiles read as one mat
+      // area; edge tiles clamp to the room so nothing pokes through
+      // a wall.
+      while (matsGroup.children.length > 0) {
+        const child = matsGroup.children.pop()!;
+        matsGroup.remove(child);
+        child.traverse((o) => {
+          if (o instanceof THREE.Mesh) {
+            o.geometry.dispose();
+            (o.material as THREE.Material).dispose();
+          }
+        });
+      }
+      const MAT_T = 0.5 / 12;
+      for (const t of mats) {
+        const w = Math.min(1, WORLD_W - t.x);
+        const d = Math.min(1, WORLD_H - t.y);
+        if (w <= 0 || d <= 0) continue;
+        const [cx, cz] = toThree(t.x + w / 2, t.y + d / 2);
+        const slab = box(
+          w,
+          MAT_T,
+          d,
+          mat(0x232326, { roughness: 0.95 }),
+          cx,
+          MAT_T / 2,
+          cz,
+        );
+        slab.castShadow = false;
+        matsGroup.add(slab);
+      }
       while (piecesGroup.children.length > 0) {
         const child = piecesGroup.children.pop()!;
         piecesGroup.remove(child);
@@ -684,7 +728,7 @@ export function Garage3D({
     loop();
     // Build the pieces that were already loaded when this view
     // mounted (later changes arrive through the effect above).
-    rebuild(propsRef.current.placements);
+    rebuild(propsRef.current.placements, propsRef.current.matTiles ?? []);
 
     // ---- input: the cloned app's orbit gestures ------------------
     // One finger drags the FLOOR itself (ground-grab): the world

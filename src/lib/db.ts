@@ -59,6 +59,18 @@ ALTER TABLE placements ADD COLUMN IF NOT EXISTS z DOUBLE PRECISION NOT NULL DEFA
 -- is what every pre-existing row means.
 ALTER TABLE placements ADD COLUMN IF NOT EXISTS group_id TEXT;
 
+-- Painted floor tiles (floor-tile editing transplanted from the Yard
+-- Planner's terrain tiles): one row per non-default 1' tile; Epoxy is
+-- the default floor and is never stored.
+CREATE TABLE IF NOT EXISTS floor_tiles (
+  id      SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL DEFAULT 0,
+  x       INTEGER NOT NULL,
+  y       INTEGER NOT NULL,
+  type    TEXT NOT NULL,
+  UNIQUE (user_id, x, y)
+);
+
 CREATE TABLE IF NOT EXISTS settings (
   user_id INTEGER NOT NULL DEFAULT 0,
   key     TEXT NOT NULL,
